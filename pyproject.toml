@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blackhole-compress"
+version = "0.1.0"
+description = "Multi-stage adaptive compression engine combining FastCDC deduplication, structural transforms, deep container repacking, and PAQ-style bit-level context mixing."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "markankamaransheogarat-sys" }
+]
+keywords = ["compression", "context-mixing", "arithmetic-coding", "bwt", "deduplication", "archiver"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Archiving :: Compression",
+]
+
+[project.scripts]
+bh = "blackhole.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["blackhole*"]
+
+[tool.setuptools.package-data]
+blackhole = ["csrc/*.c"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
