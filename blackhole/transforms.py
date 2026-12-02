@@ -23,6 +23,8 @@ TRANSFORM_BCJ = 4
 TRANSFORM_DICT = 5
 TRANSFORM_REPACK = 6
 TRANSFORM_PRED2 = 7
+TRANSFORM_MIDOUT = 8
+TRANSFORM_GRAMMAR = 9
 
 TRANSFORM_NAMES = {
     TRANSFORM_RAW: "RAW",
@@ -33,6 +35,8 @@ TRANSFORM_NAMES = {
     TRANSFORM_DICT: "DICT",
     TRANSFORM_REPACK: "REPACK",
     TRANSFORM_PRED2: "PRED2",
+    TRANSFORM_MIDOUT: "MIDOUT-W53",
+    TRANSFORM_GRAMMAR: "REPAIR-CFG",
 }
 
 _BWT_CHUNK_SIZE = 256 * 1024
@@ -956,6 +960,256 @@ def pred2_inverse(payload: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------
+# 8. Middle-Out Hierarchical CDF 5/3 Integer Lifting Wavelet (MIDOUT)
+# ---------------------------------------------------------------------------
+
+
+def _to_signed(v: int, bits: int) -> int:
+    half = 1 << (bits - 1)
+    return v - (1 << bits) if v >= half else v
+
+
+def _cdf53_forward_step(
+    arr: List[int], bits: int, mask: int
+) -> Tuple[List[int], List[int]]:
+    even = arr[0::2]
+    odd = arr[1::2]
+    le = len(even)
+    lo = len(odd)
+    d = [0] * lo
+    for i in range(lo):
+        left = _to_signed(even[i], bits)
+        right = _to_signed(even[i + 1], bits) if i + 1 < le else left
+        d[i] = (odd[i] - ((left + right) >> 1)) & mask
+
+    s = [0] * le
+    for i in range(le):
+        dl = (
+            _to_signed(d[i - 1], bits)
+            if i > 0
+            else (_to_signed(d[0], bits) if lo > 0 else 0)
+        )
+        dr = (
+            _to_signed(d[i], bits)
+            if i < lo
+            else (_to_signed(d[-1], bits) if lo > 0 else 0)
+        )
+        s[i] = (even[i] + ((dl + dr + 2) >> 2)) & mask
+    return s, d
+
+
+def _cdf53_inverse_step(s: List[int], d: List[int], bits: int, mask: int) -> List[int]:
+    le = len(s)
+    lo = len(d)
+    even = [0] * le
+    for i in range(le):
+        dl = (
+            _to_signed(d[i - 1], bits)
+            if i > 0
+            else (_to_signed(d[0], bits) if lo > 0 else 0)
+        )
+        dr = (
+            _to_signed(d[i], bits)
+            if i < lo
+            else (_to_signed(d[-1], bits) if lo > 0 else 0)
+        )
+        even[i] = (s[i] - ((dl + dr + 2) >> 2)) & mask
+
+    odd = [0] * lo
+    for i in range(lo):
+        left = _to_signed(even[i], bits)
+        right = _to_signed(even[i + 1], bits) if i + 1 < le else left
+        odd[i] = (d[i] + ((left + right) >> 1)) & mask
+
+    out = [0] * (le + lo)
+    out[0::2] = even
+    out[1::2] = odd
+    return out
+
+
+def midout_encode_ws(data: bytes, ws: int, max_levels: int = 4) -> bytes:
+    """Apply multi-scale Middle-Out CDF 5/3 integer lifting wavelet."""
+    fmt_char = {1: "B", 2: "H", 4: "I"}[ws]
+    bits = ws * 8
+    mask = (1 << bits) - 1
+    n_words = len(data) // ws
+    vals = list(struct.unpack_from(f"<{n_words}{fmt_char}", data, 0))
+    tail = data[n_words * ws :]
+
+    details: List[List[int]] = []
+    curr = vals
+    for _ in range(max_levels):
+        if len(curr) < 4:
+            break
+        s, d = _cdf53_forward_step(curr, bits, mask)
+        details.append(d)
+        curr = s
+
+    out = bytearray([ws, len(details)])
+    out.extend(encode_uvarint(n_words))
+    out.extend(encode_uvarint(len(tail)))
+    out.extend(struct.pack(f"<{len(curr)}{fmt_char}", *curr))
+    for d in reversed(details):
+        out.extend(struct.pack(f"<{len(d)}{fmt_char}", *d))
+    out.extend(tail)
+    return bytes(out)
+
+
+def midout_forward(data: bytes) -> bytes | None:
+    """Select optimal word width for Middle-Out CDF 5/3 Wavelet lifting."""
+    if len(data) < 64:
+        return None
+    sample_len = min(len(data), 16384)
+    sample = data[: sample_len - (sample_len % 4)]
+    if len(sample) < 32:
+        return None
+    base_ent = shannon_entropy(sample)
+
+    best_ws = None
+    best_ent = base_ent - 0.15
+    for ws in (4, 2, 1):
+        enc = midout_encode_ws(sample, ws)
+        ent = shannon_entropy(enc[4:])
+        if ent < best_ent:
+            best_ent = ent
+            best_ws = ws
+
+    if best_ws is None:
+        return None
+    return midout_encode_ws(data, best_ws)
+
+
+def midout_inverse(payload: bytes) -> bytes:
+    """Invert Middle-Out CDF 5/3 integer lifting wavelet."""
+    if len(payload) < 4:
+        raise CorruptedArchiveError("Truncated MIDOUT payload")
+    ws = payload[0]
+    if ws not in (1, 2, 4):
+        raise CorruptedArchiveError(f"Invalid MIDOUT word size: {ws}")
+    levels = payload[1]
+    n_words, off = decode_uvarint(payload, 2)
+    tail_len, off = decode_uvarint(payload, off)
+    if off + n_words * ws + tail_len != len(payload):
+        raise CorruptedArchiveError("MIDOUT length mismatch")
+
+    fmt_char = {1: "B", 2: "H", 4: "I"}[ws]
+    bits = ws * 8
+    mask = (1 << bits) - 1
+
+    # Compute band sizes forward
+    lengths = []
+    cur_len = n_words
+    for _ in range(levels):
+        lo = cur_len // 2
+        le = (cur_len + 1) // 2
+        lengths.append(lo)
+        cur_len = le
+
+    curr = list(struct.unpack_from(f"<{cur_len}{fmt_char}", payload, off))
+    off += cur_len * ws
+    for lo in reversed(lengths):
+        d = list(struct.unpack_from(f"<{lo}{fmt_char}", payload, off))
+        off += lo * ws
+        curr = _cdf53_inverse_step(curr, d, bits, mask)
+
+    tail = payload[off:]
+    return struct.pack(f"<{len(curr)}{fmt_char}", *curr) + tail
+
+
+# ---------------------------------------------------------------------------
+# 9. RePair Global Context-Free Grammar Compression (GRAMMAR)
+# ---------------------------------------------------------------------------
+
+
+def grammar_forward(data: bytes, max_rules: int = 512) -> bytes | None:
+    """Build a global hierarchical RePair grammar over repeating byte digrams."""
+    n = len(data)
+    if n < 256:
+        return None
+
+    seq = list(data)
+    rules: List[Tuple[int, int]] = []
+    next_sym = 256
+
+    for _ in range(16):
+        if len(rules) >= max_rules or len(seq) < 32:
+            break
+        pair_counts: Counter[Tuple[int, int]] = Counter()
+        for i in range(len(seq) - 1):
+            pair_counts[(seq[i], seq[i + 1])] += 1
+
+        used: set[int] = set()
+        replacements: dict[Tuple[int, int], int] = {}
+        for pair, freq in pair_counts.most_common(64):
+            if freq < 4 or len(rules) >= max_rules:
+                break
+            a, b = pair
+            if a in used or b in used:
+                continue
+            used.add(a)
+            used.add(b)
+            sym = next_sym
+            next_sym += 1
+            rules.append(pair)
+            replacements[pair] = sym
+
+        if not replacements:
+            break
+
+        new_seq: List[int] = []
+        i = 0
+        slen = len(seq)
+        while i < slen:
+            if i + 1 < slen:
+                sym = replacements.get((seq[i], seq[i + 1]))
+                if sym is not None:
+                    new_seq.append(sym)
+                    i += 2
+                    continue
+            new_seq.append(seq[i])
+            i += 1
+        seq = new_seq
+
+    if not rules:
+        return None
+
+    out = bytearray(encode_uvarint(len(rules)))
+    for a, b in rules:
+        out.extend(encode_uvarint(a))
+        out.extend(encode_uvarint(b))
+    out.extend(encode_uvarint(len(seq)))
+    for sym in seq:
+        out.extend(encode_uvarint(sym))
+
+    if len(out) >= n:
+        return None
+    return bytes(out)
+
+
+def grammar_inverse(payload: bytes) -> bytes:
+    """Expand RePair global context-free grammar back to original bytes."""
+    n_rules, off = decode_uvarint(payload, 0)
+    table: List[bytes] = [bytes([i]) for i in range(256)]
+    for _ in range(n_rules):
+        a, off = decode_uvarint(payload, off)
+        b, off = decode_uvarint(payload, off)
+        if a >= len(table) or b >= len(table):
+            raise CorruptedArchiveError("Invalid grammar rule reference")
+        table.append(table[a] + table[b])
+
+    seq_len, off = decode_uvarint(payload, off)
+    out = bytearray()
+    for _ in range(seq_len):
+        sym, off = decode_uvarint(payload, off)
+        if sym >= len(table):
+            raise CorruptedArchiveError("Invalid grammar sequence symbol")
+        out.extend(table[sym])
+    if off != len(payload):
+        raise CorruptedArchiveError("Trailing bytes in grammar payload")
+    return bytes(out)
+
+
+# ---------------------------------------------------------------------------
 # Unified Dispatchers
 # ---------------------------------------------------------------------------
 
@@ -978,6 +1232,10 @@ def apply_transform(transform_id: int, data: bytes) -> bytes | None:
         return repack_forward(data)
     if transform_id == TRANSFORM_PRED2:
         return pred2_forward(data)
+    if transform_id == TRANSFORM_MIDOUT:
+        return midout_forward(data)
+    if transform_id == TRANSFORM_GRAMMAR:
+        return grammar_forward(data)
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")
 
 
@@ -999,4 +1257,8 @@ def invert_transform(transform_id: int, payload: bytes) -> bytes:
         return repack_inverse(payload)
     if transform_id == TRANSFORM_PRED2:
         return pred2_inverse(payload)
+    if transform_id == TRANSFORM_MIDOUT:
+        return midout_inverse(payload)
+    if transform_id == TRANSFORM_GRAMMAR:
+        return grammar_inverse(payload)
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")

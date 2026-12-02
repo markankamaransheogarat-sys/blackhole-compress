@@ -16,6 +16,8 @@ from .transforms import (
     TRANSFORM_COLUMNAR,
     TRANSFORM_DELTA,
     TRANSFORM_DICT,
+    TRANSFORM_GRAMMAR,
+    TRANSFORM_MIDOUT,
     TRANSFORM_NAMES,
     TRANSFORM_PRED2,
     TRANSFORM_RAW,
@@ -116,10 +118,17 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
     sample = data[: min(orig_len, 16384)]
     ent = shannon_entropy(sample)
 
-    # Fast incompressible bypass (unless a nested container or delta/pred2-compressible signal)
+    # Fast incompressible bypass (unless a nested container or delta/pred2/midout-compressible signal)
     delta_cand = apply_transform(TRANSFORM_DELTA, data)
     pred2_cand = apply_transform(TRANSFORM_PRED2, data)
-    if ent > 7.93 and not is_container and delta_cand is None and pred2_cand is None:
+    midout_cand = apply_transform(TRANSFORM_MIDOUT, data)
+    if (
+        ent > 7.93
+        and not is_container
+        and delta_cand is None
+        and pred2_cand is None
+        and midout_cand is None
+    ):
         z_out = _compress_backend(CODEC_ZLIB, data, extreme=False)
         if len(z_out) < orig_len:
             return EncodedChunk(orig_len, orig_len, TRANSFORM_RAW, CODEC_ZLIB, z_out)
@@ -133,6 +142,9 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
 
     if pred2_cand is not None:
         transform_candidates[TRANSFORM_PRED2] = pred2_cand
+
+    if midout_cand is not None:
+        transform_candidates[TRANSFORM_MIDOUT] = midout_cand
 
     if is_container:
         rep = apply_transform(TRANSFORM_REPACK, data)
@@ -155,6 +167,9 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
         dct = apply_transform(TRANSFORM_DICT, data)
         if dct is not None:
             transform_candidates[TRANSFORM_DICT] = dct
+        grm = apply_transform(TRANSFORM_GRAMMAR, data)
+        if grm is not None:
+            transform_candidates[TRANSFORM_GRAMMAR] = grm
 
     # Determine codec set per mode
     c_ready = has_c_kernel()

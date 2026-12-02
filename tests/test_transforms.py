@@ -17,6 +17,10 @@ from blackhole.transforms import (
     delta_inverse,
     dict_forward,
     dict_inverse,
+    grammar_forward,
+    grammar_inverse,
+    midout_forward,
+    midout_inverse,
     pred2_forward,
     pred2_inverse,
     repack_forward,
@@ -115,3 +119,30 @@ def test_pred2_quadratic_roundtrip_and_crushes_signal() -> None:
     bh_arc = compress_bytes(raw, mode="singularity")
     assert decompress_bytes(bh_arc) == raw
     assert len(bh_arc) < 512
+
+
+def test_midout_wavelet_cdf53_roundtrip() -> None:
+    import math
+    from blackhole.transforms import midout_encode_ws
+
+    # Smooth 16-bit audio-like waveform + trailing odd bytes
+    samples = [
+        int(math.sin(i * 0.04) * 15000 + math.cos(i * 0.011) * 8000) & 0xFFFF
+        for i in range(1500)
+    ]
+    raw = struct.pack(f"<{len(samples)}H", *samples) + b"\x7f"
+    for ws in (1, 2, 4):
+        enc = midout_encode_ws(raw, ws=ws, max_levels=4)
+        assert midout_inverse(enc) == raw
+
+    auto_enc = midout_forward(raw)
+    assert auto_enc is not None
+    assert midout_inverse(auto_enc) == raw
+
+
+def test_repair_grammar_roundtrip() -> None:
+    text = (b"def compress_block(x):\n    return x * 2 + 1\n" * 40) + b"TAIL"
+    enc = grammar_forward(text)
+    assert enc is not None
+    assert len(enc) < len(text)
+    assert grammar_inverse(enc) == text
