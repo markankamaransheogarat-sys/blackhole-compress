@@ -1,0 +1,61 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK, and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;26.3.11579264"
+
+      - name: Sync Web PWA assets and C99 kernel into Android project
+        run: |
+          mkdir -p android/app/src/main/assets/www
+          cp -r docs/* android/app/src/main/assets/www/
+          cp blackhole/csrc/bh_cmix.c android/app/src/main/cpp/bh_cmix.c
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build signed Release APK (arm64-v8a, armeabi-v7a, x86_64)
+        run: |
+          gradle -p android assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk BlackHole-v0.1.0-android.apk
+          ls -lh BlackHole-v0.1.0-android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackHole-Android-APK
+          path: BlackHole-v0.1.0-android.apk
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest BlackHole-v0.1.0-android.apk --clobber
+          else
+            gh release create android-latest BlackHole-v0.1.0-android.apk \
+              --title "BlackHole Android APK (v0.1.0)" \
+              --notes "Offline-first Android APK bundling the BlackHole UI + native ARM64/ARMv7/x86_64 C99 PAQ-style Context-Mixing NDK kernel."
+          fi

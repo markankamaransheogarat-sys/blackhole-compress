@@ -88,7 +88,16 @@ async function runStreamTransform(stream, data) {
   return res;
 }
 
+let _externalBackends = null;
+
+export function setExternalBackends(backends) {
+  _externalBackends = backends;
+}
+
 export async function zlibCompress(data) {
+  if (_externalBackends?.zlibCompress) {
+    return _externalBackends.zlibCompress(data);
+  }
   if (typeof CompressionStream !== "undefined") {
     return runStreamTransform(new CompressionStream("deflate"), data);
   }
@@ -97,6 +106,9 @@ export async function zlibCompress(data) {
 }
 
 export async function zlibDecompress(data) {
+  if (_externalBackends?.zlibDecompress) {
+    return _externalBackends.zlibDecompress(data);
+  }
   if (typeof DecompressionStream !== "undefined") {
     return runStreamTransform(new DecompressionStream("deflate"), data);
   }
@@ -1218,14 +1230,24 @@ export function invertTransform(tid, payload) {
 async function compressBackend(cid, data) {
   if (cid === CODEC_STORE) return data;
   if (cid === CODEC_ZLIB) return zlibCompress(data);
-  if (cid === CODEC_CMIX) return cmixCompress(data);
+  if (cid === CODEC_CMIX) {
+    if (_externalBackends?.cmixCompress) {
+      return _externalBackends.cmixCompress(data);
+    }
+    return cmixCompress(data);
+  }
   throw new Error(`Unsupported codec ID: ${cid}`);
 }
 
 async function decompressBackend(cid, payload, expectedLen) {
   if (cid === CODEC_STORE) return payload;
   if (cid === CODEC_ZLIB) return zlibDecompress(payload);
-  if (cid === CODEC_CMIX) return cmixDecompress(payload, expectedLen);
+  if (cid === CODEC_CMIX) {
+    if (_externalBackends?.cmixDecompress) {
+      return _externalBackends.cmixDecompress(payload, expectedLen);
+    }
+    return cmixDecompress(payload, expectedLen);
+  }
   throw new Error(
     `Unsupported codec ID ${cid} (use server boost for LZMA2/BZ2)`,
   );

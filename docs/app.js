@@ -8,8 +8,57 @@ const worker = new Worker("./worker.js", { type: "module" });
 let reqCounter = 0;
 const pending = new Map();
 
+const androidBridge = globalThis.BlackHoleAndroid || null;
+const androidNativeActive = Boolean(androidBridge?.hasNativeCmix?.());
+
+function u8ToBase64(u8) {
+  let bin = "";
+  const chunk = 0x4000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    bin += String.fromCharCode(...u8.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToU8(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 worker.onmessage = (e) => {
   const msg = e.data;
+  if (msg.type === "bridge") {
+    try {
+      const b64In = u8ToBase64(new Uint8Array(msg.data));
+      let b64Out;
+      if (msg.method === "cmixCompress") {
+        b64Out = androidBridge.nativeCmixCompress(b64In);
+      } else if (msg.method === "cmixDecompress") {
+        b64Out = androidBridge.nativeCmixDecompress(b64In, msg.extra);
+      } else if (msg.method === "zlibCompress") {
+        b64Out = androidBridge.nativeZlibCompress(b64In);
+      } else if (msg.method === "zlibDecompress") {
+        b64Out = androidBridge.nativeZlibDecompress(b64In);
+      } else {
+        throw new Error(`Unknown native bridge method: ${msg.method}`);
+      }
+      const outU8 = base64ToU8(b64Out);
+      worker.postMessage(
+        { type: "bridge_reply", rpcId: msg.rpcId, data: outU8.buffer },
+        [outU8.buffer],
+      );
+    } catch (err) {
+      worker.postMessage({
+        type: "bridge_reply",
+        rpcId: msg.rpcId,
+        error: err?.message || String(err),
+      });
+    }
+    return;
+  }
+
   const entry = pending.get(msg.id);
   if (!entry) return;
   if (msg.type === "progress") {
@@ -27,7 +76,14 @@ function callWorker(action, payload, transfer = [], onProgress = null) {
   return new Promise((resolve, reject) => {
     const id = ++reqCounter;
     pending.set(id, { resolve, reject, onProgress });
-    worker.postMessage({ id, action, payload }, transfer);
+    worker.postMessage(
+      {
+        id,
+        action,
+        payload: { ...payload, useAndroidNative: androidNativeActive },
+      },
+      transfer,
+    );
   });
 }
 
@@ -56,22 +112,32 @@ const serverPill = document.getElementById("serverPill");
 const serverLabel = document.getElementById("serverLabel");
 const engineStatus = document.getElementById("engineStatus");
 
-// Detect optional bh serve backend
-fetch("./api/health")
-  .then((r) => (r.ok ? r.json() : null))
-  .then((info) => {
-    if (info?.ok) {
-      serverOnline = true;
-      serverPill.classList.add("online");
-      serverLabel.textContent = info.c_kernel
-        ? "Server C99+LZMA2"
-        : "Server LZMA2";
-      engineStatus.textContent = "Hybrid Mobile + Server Engine Online";
-      boostWrap.hidden = false;
-      useServerBoost.checked = true;
-    }
-  })
-  .catch(() => {});
+// Detect optional Android native C99 kernel or bh serve backend
+if (androidNativeActive) {
+  serverPill.classList.add("online");
+  serverLabel.textContent = "Android ARM64 C99";
+  engineStatus.textContent = "Native C99 NDK Kernel Active";
+} else if (androidBridge) {
+  serverPill.classList.add("online");
+  serverLabel.textContent = "Android APK";
+  engineStatus.textContent = "Offline Android APK Engine";
+} else {
+  fetch("./api/health")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info) => {
+      if (info?.ok) {
+        serverOnline = true;
+        serverPill.classList.add("online");
+        serverLabel.textContent = info.c_kernel
+          ? "Server C99+LZMA2"
+          : "Server LZMA2";
+        engineStatus.textContent = "Hybrid Mobile + Server Engine Online";
+        boostWrap.hidden = false;
+        useServerBoost.checked = true;
+      }
+    })
+    .catch(() => {});
+}
 
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
@@ -331,6 +397,10 @@ compressBtn.addEventListener("click", async () => {
 });
 
 function triggerDownload(bytes, filename) {
+  if (androidBridge?.saveFileBase64) {
+    androidBridge.saveFileBase64(filename, u8ToBase64(bytes));
+    return;
+  }
   const blob = new Blob([bytes], { type: "application/octet-stream" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

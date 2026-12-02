@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.BlackHole" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#05060A</item>
+        <item name="android:navigationBarColor">#05060A</item>
+        <item name="android:windowBackground">#05060A</item>
+    </style>
+</resources>

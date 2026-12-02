@@ -13,3 +13,10 @@ dist/
 venv/
 *.bh
 bench_tmp/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/app/src/main/assets/www/
+android/app/src/main/cpp/bh_cmix.c

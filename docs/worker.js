@@ -2,11 +2,52 @@ import {
   compressBytesBH01,
   decompressBytesBH01,
   inspectBytesBH01,
+  setExternalBackends,
 } from "./engine.js";
 
+let bridgeSeq = 0;
+const bridgePending = new Map();
+
+function callNativeBridge(method, bytes, extra = null) {
+  return new Promise((resolve, reject) => {
+    const rpcId = ++bridgeSeq;
+    bridgePending.set(rpcId, { resolve, reject });
+    const copy = bytes.slice();
+    self.postMessage(
+      { type: "bridge", rpcId, method, data: copy.buffer, extra },
+      [copy.buffer],
+    );
+  });
+}
+
+function configureNativeBridge(enabled) {
+  if (!enabled) {
+    setExternalBackends(null);
+    return;
+  }
+  setExternalBackends({
+    cmixCompress: (u8) => callNativeBridge("cmixCompress", u8),
+    cmixDecompress: (u8, outLen) =>
+      callNativeBridge("cmixDecompress", u8, outLen),
+    zlibCompress: (u8) => callNativeBridge("zlibCompress", u8),
+    zlibDecompress: (u8) => callNativeBridge("zlibDecompress", u8),
+  });
+}
+
 self.onmessage = async (event) => {
-  const { id, action, payload } = event.data;
+  const msg = event.data;
+  if (msg.type === "bridge_reply") {
+    const p = bridgePending.get(msg.rpcId);
+    if (!p) return;
+    bridgePending.delete(msg.rpcId);
+    if (msg.error) p.reject(new Error(msg.error));
+    else p.resolve(new Uint8Array(msg.data));
+    return;
+  }
+
+  const { id, action, payload } = msg;
   try {
+    configureNativeBridge(Boolean(payload?.useAndroidNative));
     if (action === "compress") {
       const { data, mode, filename } = payload;
       const result = await compressBytesBH01(

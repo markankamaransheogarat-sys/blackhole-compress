@@ -99,5 +99,7 @@ BlackHole includes an offline-capable **Progressive Web App** in `docs/` that ru
 
 * **GitHub Pages (Phone Browser / Add to Home Screen):**  
   `https://markankamaransheogarat-sys.github.io/blackhole-compress/`
+* **Android APK (Native ARM64 C99 NDK + Offline UI):**  
+  Download `BlackHole-v0.1.0-android.apk` directly from [GitHub Releases (`android-latest`)](https://github.com/markankamaransheogarat-sys/blackhole-compress/releases/tag/android-latest).
 * **Local Hybrid Mode (`bh serve`):**  
   Run `bh serve --host 0.0.0.0 --port 8787` on your machine and open `http://<your-ip>:8787` on your phone — the UI auto-detects `/api/health` and unlocks **Server C99 + LZMA2-Extreme Boost**.
