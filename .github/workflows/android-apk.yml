@@ -20,11 +20,8 @@ jobs:
           java-version: "17"
 
       - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK, NDK, and CMake
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;26.3.11579264"
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0 cmake;3.22.1 ndk;26.3.11579264"
 
       - name: Sync Web PWA assets and C99 kernel into Android project
         run: |
