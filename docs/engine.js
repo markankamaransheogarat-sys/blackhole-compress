@@ -15,6 +15,8 @@ export const TRANSFORM_BWT = 2;
 export const TRANSFORM_COLUMNAR = 3;
 export const TRANSFORM_BCJ = 4;
 export const TRANSFORM_DICT = 5;
+export const TRANSFORM_REPACK = 6;
+export const TRANSFORM_PRED2 = 7;
 
 export const CODEC_STORE = 0;
 export const CODEC_ZLIB = 1;
@@ -27,6 +29,8 @@ export const TRANSFORM_NAMES = {
   [TRANSFORM_COLUMNAR]: "COLM",
   [TRANSFORM_BCJ]: "BCJ-x86",
   [TRANSFORM_DICT]: "DICT",
+  [TRANSFORM_REPACK]: "REPACK",
+  [TRANSFORM_PRED2]: "PRED2",
 };
 
 export const CODEC_NAMES = {
@@ -1214,12 +1218,107 @@ export function bcjInverse(data) {
   return buf;
 }
 
+function pred2Encode(data, ws) {
+  const nWords = Math.floor(data.length / ws);
+  const tailLen = data.length - nWords * ws;
+  const tailVar = encodeUvarint(tailLen);
+  const out = new Uint8Array(1 + tailVar.length + data.length);
+  out[0] = ws;
+  out.set(tailVar, 1);
+  const bodyOff = 1 + tailVar.length;
+  const dvIn = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const dvOut = new DataView(out.buffer, out.byteOffset, out.byteLength);
+
+  if (ws === 2) {
+    let p1 = 0,
+      p2 = 0;
+    for (let i = 0; i < nWords; i++) {
+      const v = dvIn.getUint16(i * 2, true);
+      const d = i < 2 ? v : (v - ((2 * p1 - p2) & 0xffff)) & 0xffff;
+      dvOut.setUint16(bodyOff + i * 2, d, true);
+      p2 = p1;
+      p1 = v;
+    }
+  } else {
+    let p1 = 0,
+      p2 = 0;
+    for (let i = 0; i < nWords; i++) {
+      const v = dvIn.getUint32(i * 4, true);
+      const pred = (Math.imul(2, p1) - p2) >>> 0;
+      const d = i < 2 ? v : (v - pred) >>> 0;
+      dvOut.setUint32(bodyOff + i * 4, d, true);
+      p2 = p1;
+      p1 = v;
+    }
+  }
+  if (tailLen > 0) {
+    out.set(data.subarray(nWords * ws), bodyOff + nWords * ws);
+  }
+  return out;
+}
+
+export function pred2Forward(data) {
+  if (data.length < 64) return null;
+  const sLen = Math.min(data.length, 16384);
+  const sample = data.subarray(0, sLen - (sLen % 4));
+  if (sample.length < 32) return null;
+  let bestEnt = shannonEntropy(sample) - 0.35;
+  let bestWs = null;
+  for (const ws of [4, 2]) {
+    const encSample = pred2Encode(sample, ws).subarray(2);
+    const ent = shannonEntropy(encSample);
+    if (ent < bestEnt) {
+      bestEnt = ent;
+      bestWs = ws;
+    }
+  }
+  return bestWs ? pred2Encode(data, bestWs) : null;
+}
+
+export function pred2Inverse(payload) {
+  const ws = payload[0];
+  const [tailLen, off] = decodeUvarint(payload, 1);
+  const bodyLen = payload.length - off - tailLen;
+  const nWords = Math.floor(bodyLen / ws);
+  const out = new Uint8Array(bodyLen + tailLen);
+  const dvIn = new DataView(payload.buffer, payload.byteOffset + off, bodyLen);
+  const dvOut = new DataView(out.buffer, out.byteOffset, bodyLen);
+
+  if (ws === 2) {
+    let p1 = 0,
+      p2 = 0;
+    for (let i = 0; i < nWords; i++) {
+      const d = dvIn.getUint16(i * 2, true);
+      const v = i < 2 ? d : (((2 * p1 - p2) & 0xffff) + d) & 0xffff;
+      dvOut.setUint16(i * 2, v, true);
+      p2 = p1;
+      p1 = v;
+    }
+  } else {
+    let p1 = 0,
+      p2 = 0;
+    for (let i = 0; i < nWords; i++) {
+      const d = dvIn.getUint32(i * 4, true);
+      const pred = (Math.imul(2, p1) - p2) >>> 0;
+      const v = i < 2 ? d : (pred + d) >>> 0;
+      dvOut.setUint32(i * 4, v, true);
+      p2 = p1;
+      p1 = v;
+    }
+  }
+  if (tailLen > 0) {
+    out.set(payload.subarray(off + bodyLen), bodyLen);
+  }
+  return out;
+}
+
 export function invertTransform(tid, payload) {
   if (tid === TRANSFORM_RAW) return payload;
   if (tid === TRANSFORM_DELTA) return deltaInverse(payload);
   if (tid === TRANSFORM_BWT) return bwtMtfInverse(payload);
   if (tid === TRANSFORM_COLUMNAR) return columnarInverse(payload);
   if (tid === TRANSFORM_BCJ) return bcjInverse(payload);
+  if (tid === TRANSFORM_PRED2) return pred2Inverse(payload);
   throw new Error(`Unsupported transform ID in client engine: ${tid}`);
 }
 
@@ -1278,6 +1377,7 @@ export async function compressBytesBH01(
     const ent = shannonEntropy(sample);
 
     const deltaCand = bestDeltaCandidate(ch);
+    const pred2Cand = pred2Forward(ch);
     let best = {
       origLen,
       transformedLen: origLen,
@@ -1287,8 +1387,9 @@ export async function compressBytesBH01(
     };
 
     const candidates = new Map([[TRANSFORM_RAW, ch]]);
-    if (ent <= 7.93 || deltaCand !== null) {
+    if (ent <= 7.93 || deltaCand !== null || pred2Cand !== null) {
       if (deltaCand !== null) candidates.set(TRANSFORM_DELTA, deltaCand);
+      if (pred2Cand !== null) candidates.set(TRANSFORM_PRED2, pred2Cand);
       const colm = columnarForward(ch);
       if (colm !== null) candidates.set(TRANSFORM_COLUMNAR, colm);
       if (mode === "singularity" || mode === "cmix") {
@@ -1306,7 +1407,7 @@ export async function compressBytesBH01(
     }
 
     const pairs = [];
-    if (ent > 7.93 && deltaCand === null) {
+    if (ent > 7.93 && deltaCand === null && pred2Cand === null) {
       pairs.push([TRANSFORM_RAW, CODEC_ZLIB]);
     } else if (mode === "fast") {
       for (const tid of candidates.keys()) pairs.push([tid, CODEC_ZLIB]);

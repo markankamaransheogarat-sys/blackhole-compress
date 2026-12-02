@@ -17,6 +17,7 @@ from .transforms import (
     TRANSFORM_DELTA,
     TRANSFORM_DICT,
     TRANSFORM_NAMES,
+    TRANSFORM_PRED2,
     TRANSFORM_RAW,
     TRANSFORM_REPACK,
     apply_transform,
@@ -92,8 +93,10 @@ def _looks_like_x86(data: bytes) -> bool:
 
 
 def _looks_like_container(data: bytes) -> bool:
-    return (len(data) >= 18 and data[:3] == b"\x1f\x8b\x08") or (
-        len(data) >= 30 and data[:4] == b"PK\x03\x04"
+    return (
+        (len(data) >= 18 and data[:3] == b"\x1f\x8b\x08")
+        or (len(data) >= 30 and data[:4] == b"PK\x03\x04")
+        or (len(data) >= 45 and data[:8] == b"\x89PNG\r\n\x1a\n")
     )
 
 
@@ -113,9 +116,10 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
     sample = data[: min(orig_len, 16384)]
     ent = shannon_entropy(sample)
 
-    # Fast incompressible bypass (unless a nested container or delta-compressible signal)
+    # Fast incompressible bypass (unless a nested container or delta/pred2-compressible signal)
     delta_cand = apply_transform(TRANSFORM_DELTA, data)
-    if ent > 7.93 and not is_container and delta_cand is None:
+    pred2_cand = apply_transform(TRANSFORM_PRED2, data)
+    if ent > 7.93 and not is_container and delta_cand is None and pred2_cand is None:
         z_out = _compress_backend(CODEC_ZLIB, data, extreme=False)
         if len(z_out) < orig_len:
             return EncodedChunk(orig_len, orig_len, TRANSFORM_RAW, CODEC_ZLIB, z_out)
@@ -126,6 +130,9 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
 
     if delta_cand is not None:
         transform_candidates[TRANSFORM_DELTA] = delta_cand
+
+    if pred2_cand is not None:
+        transform_candidates[TRANSFORM_PRED2] = pred2_cand
 
     if is_container:
         rep = apply_transform(TRANSFORM_REPACK, data)

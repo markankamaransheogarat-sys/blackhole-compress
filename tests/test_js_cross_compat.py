@@ -79,3 +79,36 @@ def test_js_and_python_bh01_archives_interoperate() -> None:
         stdin_bytes=py_archive,
     )
     assert js_restored == csv_data
+
+
+def test_js_and_python_pred2_interoperate() -> None:
+    import struct
+
+    vals = [((i * i * 1337 + i * 777 + 42) & 0xFFFFFFFF) for i in range(2048)]
+    poly_bytes = struct.pack(f"<{len(vals)}I", *vals) + b"\x11\x22"
+
+    js_archive = _run_node(
+        f"""
+        import fs from "node:fs";
+        import {{ compressBytesBH01 }} from {_ENGINE_JS.as_uri()!r};
+        const input = new Uint8Array(fs.readFileSync(0));
+        const res = await compressBytesBH01(input, "balanced", "poly.bin");
+        process.stdout.write(Buffer.from(res.archive));
+        """,
+        stdin_bytes=poly_bytes,
+    )
+    assert len(js_archive) < 512
+    assert decompress_bytes(js_archive) == poly_bytes
+
+    py_archive = compress_bytes(poly_bytes, mode="cmix", filename="poly.bin")
+    js_restored = _run_node(
+        f"""
+        import fs from "node:fs";
+        import {{ decompressBytesBH01 }} from {_ENGINE_JS.as_uri()!r};
+        const arc = new Uint8Array(fs.readFileSync(0));
+        const res = await decompressBytesBH01(arc);
+        process.stdout.write(Buffer.from(res.data));
+        """,
+        stdin_bytes=py_archive,
+    )
+    assert js_restored == poly_bytes

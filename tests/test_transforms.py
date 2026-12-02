@@ -17,6 +17,8 @@ from blackhole.transforms import (
     delta_inverse,
     dict_forward,
     dict_inverse,
+    pred2_forward,
+    pred2_inverse,
     repack_forward,
     repack_inverse,
 )
@@ -85,3 +87,31 @@ def test_repack_zip_bit_exact() -> None:
     unpacked = repack_forward(zip_bytes)
     assert unpacked is not None
     assert repack_inverse(unpacked) == zip_bytes
+
+
+def test_repack_png_bit_exact_and_shrinks() -> None:
+    from benchmarks.break_limit_experiments import _make_realistic_png
+    from blackhole.archive import compress_bytes, decompress_bytes
+
+    _, png = _make_realistic_png(128, 128)
+    unpacked = repack_forward(png)
+    assert unpacked is not None
+    assert repack_inverse(unpacked) == png
+
+    bh_arc = compress_bytes(png, mode="singularity", filename="test.png")
+    assert decompress_bytes(bh_arc) == png
+    assert len(bh_arc) < len(png)
+
+
+def test_pred2_quadratic_roundtrip_and_crushes_signal() -> None:
+    from blackhole.archive import compress_bytes, decompress_bytes
+
+    vals = [((i * i * 97 + i * 31337 + 7) & 0xFFFFFFFF) for i in range(4096)]
+    raw = struct.pack(f"<{len(vals)}I", *vals) + b"\xab\xcd"
+    enc = pred2_forward(raw)
+    assert enc is not None
+    assert pred2_inverse(enc) == raw
+
+    bh_arc = compress_bytes(raw, mode="singularity")
+    assert decompress_bytes(bh_arc) == raw
+    assert len(bh_arc) < 512

@@ -22,6 +22,7 @@ TRANSFORM_COLUMNAR = 3
 TRANSFORM_BCJ = 4
 TRANSFORM_DICT = 5
 TRANSFORM_REPACK = 6
+TRANSFORM_PRED2 = 7
 
 TRANSFORM_NAMES = {
     TRANSFORM_RAW: "RAW",
@@ -31,6 +32,7 @@ TRANSFORM_NAMES = {
     TRANSFORM_BCJ: "BCJ-x86",
     TRANSFORM_DICT: "DICT",
     TRANSFORM_REPACK: "REPACK",
+    TRANSFORM_PRED2: "PRED2",
 }
 
 _BWT_CHUNK_SIZE = 256 * 1024
@@ -676,11 +678,80 @@ def _repack_zip(data: bytes) -> bytes | None:
     return bytes(out)
 
 
+def _repack_png(data: bytes) -> bytes | None:
+    if len(data) < 45 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    n = len(data)
+    prefix_chunks = bytearray()
+    suffix_chunks = bytearray()
+    idat_stream = bytearray()
+    idat_split_sizes: List[int] = []
+    seen_iend = False
+
+    while pos + 12 <= n:
+        ln = struct.unpack_from(">I", data, pos)[0]
+        tag = data[pos + 4 : pos + 8]
+        chunk_end = pos + 12 + ln
+        if chunk_end > n:
+            return None
+        payload = data[pos + 8 : pos + 8 + ln]
+        expected_crc = struct.unpack_from(">I", data, pos + 8 + ln)[0]
+        if (zlib.crc32(tag + payload) & 0xFFFFFFFF) != expected_crc:
+            return None
+
+        if tag == b"IDAT":
+            if suffix_chunks:
+                return None
+            idat_stream.extend(payload)
+            idat_split_sizes.append(ln)
+        else:
+            if not idat_split_sizes:
+                prefix_chunks.extend(data[pos:chunk_end])
+            else:
+                suffix_chunks.extend(data[pos:chunk_end])
+            if tag == b"IEND":
+                seen_iend = True
+                pos = chunk_end
+                break
+        pos = chunk_end
+
+    if not seen_iend or pos != n or not idat_stream:
+        return None
+
+    try:
+        scanlines = zlib.decompress(bytes(idat_stream))
+    except zlib.error:
+        return None
+
+    matched_level = None
+    for level in (9, 6, 8, 7, 5, 4, 3, 2, 1):
+        if zlib.compress(scanlines, level=level) == bytes(idat_stream):
+            matched_level = level
+            break
+    if matched_level is None:
+        return None
+
+    out = bytearray([3, matched_level])
+    out.extend(encode_uvarint(len(prefix_chunks)))
+    out.extend(prefix_chunks)
+    out.extend(encode_uvarint(len(suffix_chunks)))
+    out.extend(suffix_chunks)
+    out.extend(encode_uvarint(len(idat_split_sizes)))
+    for sz in idat_split_sizes:
+        out.extend(encode_uvarint(sz))
+    out.extend(scanlines)
+    return bytes(out)
+
+
 def repack_forward(data: bytes) -> bytes | None:
-    """Unpack GZIP or ZIP deflate streams when exact bit-level reconstruction is verified."""
+    """Unpack GZIP, ZIP, or PNG zlib streams when exact bit-level reconstruction is verified."""
     gz = _repack_gzip(data)
     if gz is not None:
         return gz
+    png = _repack_png(data)
+    if png is not None:
+        return png
     return _repack_zip(data)
 
 
@@ -760,8 +831,128 @@ def repack_inverse(payload: bytes) -> bytes:
             raise CorruptedArchiveError("REPACK ZIP length mismatch")
         out.extend(tail)
         return bytes(out)
+    if kind == 3:
+        if len(payload) < 6:
+            raise CorruptedArchiveError("Truncated REPACK PNG payload")
+        level = payload[1]
+        pref_len, off = decode_uvarint(payload, 2)
+        if off + pref_len > len(payload):
+            raise CorruptedArchiveError("Truncated REPACK PNG prefix")
+        prefix_chunks = payload[off : off + pref_len]
+        off += pref_len
+        suf_len, off = decode_uvarint(payload, off)
+        if off + suf_len > len(payload):
+            raise CorruptedArchiveError("Truncated REPACK PNG suffix")
+        suffix_chunks = payload[off : off + suf_len]
+        off += suf_len
+        n_idats, off = decode_uvarint(payload, off)
+        split_sizes: List[int] = []
+        for _ in range(n_idats):
+            sz, off = decode_uvarint(payload, off)
+            split_sizes.append(sz)
+        scanlines = payload[off:]
+        idat_bytes = zlib.compress(scanlines, level=level)
+        if sum(split_sizes) != len(idat_bytes):
+            raise CorruptedArchiveError("REPACK PNG IDAT split length mismatch")
+
+        out = bytearray(b"\x89PNG\r\n\x1a\n")
+        out.extend(prefix_chunks)
+        ipos = 0
+        for sz in split_sizes:
+            part = idat_bytes[ipos : ipos + sz]
+            ipos += sz
+            out.extend(struct.pack(">I", sz))
+            out.extend(b"IDAT")
+            out.extend(part)
+            out.extend(struct.pack(">I", zlib.crc32(b"IDAT" + part) & 0xFFFFFFFF))
+        out.extend(suffix_chunks)
+        return bytes(out)
 
     raise UnsupportedFeatureError(f"Unknown REPACK kind: {kind}")
+
+
+# ---------------------------------------------------------------------------
+# 7. 2nd-Order Finite-Difference / Newton Polynomial Predictor (PRED2)
+# ---------------------------------------------------------------------------
+
+
+def _pred2_encode(data: bytes, word_size: int) -> bytes:
+    fmt_char = "H" if word_size == 2 else "I"
+    mask = 0xFFFF if word_size == 2 else 0xFFFFFFFF
+    n_words = len(data) // word_size
+    vals = struct.unpack_from(f"<{n_words}{fmt_char}", data, 0)
+    tail = data[n_words * word_size :]
+
+    out = bytearray([word_size])
+    out.extend(encode_uvarint(len(tail)))
+    if n_words == 0:
+        out.extend(tail)
+        return bytes(out)
+
+    diffs = [0] * n_words
+    for i in range(n_words):
+        if i < 2:
+            diffs[i] = vals[i]
+        else:
+            pred = (2 * vals[i - 1] - vals[i - 2]) & mask
+            diffs[i] = (vals[i] - pred) & mask
+
+    out.extend(struct.pack(f"<{n_words}{fmt_char}", *diffs))
+    out.extend(tail)
+    return bytes(out)
+
+
+def pred2_forward(data: bytes) -> bytes | None:
+    """Apply 2nd-order Newton finite-difference prediction when entropy drops sharply."""
+    if len(data) < 64:
+        return None
+    sample_len = min(len(data), 16384)
+    sample = data[: sample_len - (sample_len % 4)]
+    if len(sample) < 32:
+        return None
+    base_ent = shannon_entropy(sample)
+
+    best_ws = None
+    best_ent = base_ent - 0.35
+    for ws in (4, 2):
+        enc_sample = _pred2_encode(sample, ws)[2:]
+        ent = shannon_entropy(enc_sample)
+        if ent < best_ent:
+            best_ent = ent
+            best_ws = ws
+
+    if best_ws is None:
+        return None
+    return _pred2_encode(data, best_ws)
+
+
+def pred2_inverse(payload: bytes) -> bytes:
+    """Invert 2nd-order Newton finite-difference prediction."""
+    if len(payload) < 2:
+        raise CorruptedArchiveError("Truncated PRED2 payload")
+    ws = payload[0]
+    if ws not in (2, 4):
+        raise CorruptedArchiveError(f"Invalid PRED2 word size: {ws}")
+    tail_len, off = decode_uvarint(payload, 1)
+    body_len = len(payload) - off - tail_len
+    if body_len < 0 or body_len % ws != 0:
+        raise CorruptedArchiveError("Corrupted PRED2 length")
+
+    fmt_char = "H" if ws == 2 else "I"
+    mask = 0xFFFF if ws == 2 else 0xFFFFFFFF
+    n_words = body_len // ws
+    diffs = struct.unpack_from(f"<{n_words}{fmt_char}", payload, off)
+    tail = payload[off + body_len :]
+
+    vals = [0] * n_words
+    for i in range(n_words):
+        if i < 2:
+            vals[i] = diffs[i]
+        else:
+            pred = (2 * vals[i - 1] - vals[i - 2]) & mask
+            vals[i] = (pred + diffs[i]) & mask
+
+    return struct.pack(f"<{n_words}{fmt_char}", *vals) + tail
 
 
 # ---------------------------------------------------------------------------
@@ -785,6 +976,8 @@ def apply_transform(transform_id: int, data: bytes) -> bytes | None:
         return dict_forward(data)
     if transform_id == TRANSFORM_REPACK:
         return repack_forward(data)
+    if transform_id == TRANSFORM_PRED2:
+        return pred2_forward(data)
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")
 
 
@@ -804,4 +997,6 @@ def invert_transform(transform_id: int, payload: bytes) -> bytes:
         return dict_inverse(payload)
     if transform_id == TRANSFORM_REPACK:
         return repack_inverse(payload)
+    if transform_id == TRANSFORM_PRED2:
+        return pred2_inverse(payload)
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")
