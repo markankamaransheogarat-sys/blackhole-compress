@@ -9,6 +9,9 @@ from blackhole.cmix import (
     cmix_compress,
     cmix_decompress,
     has_c_kernel,
+    prank_forward,
+    prank_inverse,
+    prank_stats,
 )
 
 
@@ -64,3 +67,30 @@ def test_bwt_c_and_python_roundtrip(payload: bytes) -> None:
         assert c_t == py_t
         assert bwt_inverse(c_t, c_p, backend="c") == payload
         assert bwt_inverse(c_t, c_p, backend="python") == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"",
+        b"A",
+        b'{"event":"click","user":"alice","ok":true}\n' * 40,
+        bytes(range(256)) * 3,
+        os.urandom(512),
+    ],
+)
+def test_prank_c_and_python_cross_compat(payload: bytes) -> None:
+    py_enc = prank_forward(payload, backend="python")
+    assert prank_inverse(py_enc, backend="python") == payload
+
+    if has_c_kernel():
+        c_enc = prank_forward(payload, backend="c")
+        assert c_enc == py_enc
+        assert prank_inverse(c_enc, backend="python") == payload
+        assert prank_inverse(py_enc, backend="c") == payload
+
+    if len(payload) > 100 and payload.startswith(b'{"event"'):
+        orig_len, t1, t3 = prank_stats(py_enc)
+        assert orig_len == len(payload)
+        assert t1 / orig_len > 0.85
+        assert t3 >= t1

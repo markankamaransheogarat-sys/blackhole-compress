@@ -18,7 +18,7 @@ from .errors import BlackHoleError
 
 _DOCS_DIR = Path(__file__).resolve().parent.parent / "docs"
 _MAX_BODY_BYTES = 64 * 1024 * 1024
-_VALID_MODES = {"fast", "balanced", "singularity", "cmix"}
+_VALID_MODES = {"fast", "balanced", "singularity", "cmix", "predict"}
 
 
 class _BlackHoleHandler(BaseHTTPRequestHandler):
@@ -86,6 +86,8 @@ class _BlackHoleHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", ctype or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 

@@ -133,6 +133,7 @@ class MainActivity : AppCompatActivity() {
         fun nativeCmixCompress(base64Input: String): String {
             if (!NativeKernel.isLoaded) throw IllegalStateException("Native C99 kernel unavailable")
             val raw = Base64.decode(base64Input, Base64.DEFAULT)
+            if (raw.size > 16 * 1024 * 1024) throw IllegalArgumentException("Chunk exceeds 16 MB limit")
             val comp = NativeKernel.cmixCompress(raw)
                 ?: throw IllegalStateException("Native cmixCompress failed")
             return Base64.encodeToString(comp, Base64.NO_WRAP)
@@ -141,9 +142,29 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun nativeCmixDecompress(base64Payload: String, origLen: Int): String {
             if (!NativeKernel.isLoaded) throw IllegalStateException("Native C99 kernel unavailable")
+            if (origLen < 0 || origLen > 16 * 1024 * 1024) throw IllegalArgumentException("Invalid origLen")
             val payload = Base64.decode(base64Payload, Base64.DEFAULT)
             val raw = NativeKernel.cmixDecompress(payload, origLen)
                 ?: throw IllegalStateException("Native cmixDecompress failed")
+            return Base64.encodeToString(raw, Base64.NO_WRAP)
+        }
+
+        @JavascriptInterface
+        fun nativePrankForward(base64Input: String): String {
+            if (!NativeKernel.isLoaded) throw IllegalStateException("Native C99 kernel unavailable")
+            val raw = Base64.decode(base64Input, Base64.DEFAULT)
+            if (raw.size > 16 * 1024 * 1024) throw IllegalArgumentException("Chunk exceeds 16 MB limit")
+            val enc = NativeKernel.prankForward(raw)
+                ?: throw IllegalStateException("Native prankForward failed")
+            return Base64.encodeToString(enc, Base64.NO_WRAP)
+        }
+
+        @JavascriptInterface
+        fun nativePrankInverse(base64Payload: String): String {
+            if (!NativeKernel.isLoaded) throw IllegalStateException("Native C99 kernel unavailable")
+            val payload = Base64.decode(base64Payload, Base64.DEFAULT)
+            val raw = NativeKernel.prankInverse(payload)
+                ?: throw IllegalStateException("Native prankInverse failed")
             return Base64.encodeToString(raw, Base64.NO_WRAP)
         }
 
@@ -170,12 +191,24 @@ class MainActivity : AppCompatActivity() {
             inflater.setInput(payload)
             val out = ByteArrayOutputStream(payload.size * 2 + 64)
             val buf = ByteArray(8192)
-            while (!inflater.finished()) {
-                val n = inflater.inflate(buf)
-                if (n == 0 && inflater.needsInput()) break
-                out.write(buf, 0, n)
+            val maxOut = 128 * 1024 * 1024
+            try {
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(buf)
+                    if (n == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) {
+                            throw IllegalStateException("Incomplete or corrupted zlib stream")
+                        }
+                        break
+                    }
+                    if (out.size() + n > maxOut) {
+                        throw IllegalStateException("Zlib output exceeds 128 MB safety cap")
+                    }
+                    out.write(buf, 0, n)
+                }
+            } finally {
+                inflater.end()
             }
-            inflater.end()
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }
 

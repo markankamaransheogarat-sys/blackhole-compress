@@ -17,4 +17,10 @@ object NativeKernel {
 
     @JvmStatic
     external fun cmixDecompress(payload: ByteArray, outLen: Int): ByteArray?
+
+    @JvmStatic
+    external fun prankForward(input: ByteArray): ByteArray?
+
+    @JvmStatic
+    external fun prankInverse(payload: ByteArray): ByteArray?
 }

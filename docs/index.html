@@ -139,7 +139,11 @@
               </button>
               <button class="mode-btn" data-mode="cmix">
                 <strong>Нейро-CMIX</strong>
-                <span>Чистый контекст-миксер</span>
+                <span>11-модельный миксер</span>
+              </button>
+              <button class="mode-btn" data-mode="predict">
+                <strong>Предиктор AI</strong>
+                <span>Ранги угадывания + W5/3</span>
               </button>
             </div>
 
@@ -183,6 +187,14 @@
               <div class="kpi">
                 <div class="kpi-label">Энтропия H₀</div>
                 <div class="kpi-val mono" id="kpiEntropy">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Плотность</div>
+                <div class="kpi-val mono" id="kpiBpb">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Точность Топ-1</div>
+                <div class="kpi-val mono" id="kpiTop1">—</div>
               </div>
               <div class="kpi">
                 <div class="kpi-label">Дедупликация</div>

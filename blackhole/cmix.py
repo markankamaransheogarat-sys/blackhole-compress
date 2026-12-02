@@ -1,4 +1,4 @@
-"""PAQ-style bit-level Context-Mixing Adaptive Arithmetic Coder and BWT kernel.
+"""PAQ-style 11-model Context-Mixing Adaptive Arithmetic Coder, PRANK predictor, and BWT kernel.
 
 Uses an auto-compiled C99 shared library (`csrc/bh_cmix.c`) when a C compiler
 is available, and provides a bit-compatible pure-Python fallback so archives
@@ -12,6 +12,7 @@ import hashlib
 import math
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -35,6 +36,7 @@ _TAB_BITS_19 = 1 << 19
 _TAB_BITS_20 = 1 << 20
 _MATCH_TAB_SIZE = 1 << 20
 _MATCH_WINDOW = 1 << 22
+_N_MODELS = 11
 
 
 def _build_tables() -> Tuple[list[int], list[int]]:
@@ -127,6 +129,22 @@ def _load_c_lib() -> Optional[ctypes.CDLL]:
             lib.bh_cmix_decompress.restype = ctypes.c_int
             lib.bh_free.argtypes = [ctypes.c_void_p]
             lib.bh_free.restype = None
+            lib.bh_prank_forward.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(ctypes.c_uint32),
+            ]
+            lib.bh_prank_forward.restype = ctypes.c_int
+            lib.bh_prank_inverse.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            lib.bh_prank_inverse.restype = ctypes.c_int
             lib.bh_bwt_forward.argtypes = [
                 ctypes.POINTER(ctypes.c_uint8),
                 ctypes.c_size_t,
@@ -180,6 +198,22 @@ def _is_word_byte(b: int) -> bool:
     return (97 <= b <= 122) or (65 <= b <= 90) or (48 <= b <= 57) or b == 95
 
 
+def _byte_class(b: int) -> int:
+    if 97 <= b <= 122:
+        return 2
+    if 65 <= b <= 90:
+        return 3
+    if 48 <= b <= 57:
+        return 4
+    if b in (32, 10, 13, 9):
+        return 1
+    if 33 <= b <= 126:
+        return 5
+    if b >= 128:
+        return 6
+    return 0
+
+
 class _PyCmixModel:
     __slots__ = (
         "t0",
@@ -190,6 +224,8 @@ class _PyCmixModel:
         "t6",
         "tw",
         "ts",
+        "ts2",
+        "tc",
         "sse",
         "match_tab",
         "weights",
@@ -204,13 +240,15 @@ class _PyCmixModel:
         self.t6 = [0x8000] * _TAB_BITS_20
         self.tw = [0x8000] * _TAB_BITS_19
         self.ts = [0x8000] * _TAB_BITS_18
+        self.ts2 = [0x8000] * _TAB_BITS_18
+        self.tc = [0x8000] * _TAB_BITS_18
         self.sse = [0] * 8192
         for c in range(256):
             for q in range(32):
                 p_init = max(1, min(4095, q * 128 + 64))
                 self.sse[(c << 5) | q] = (p_init << 4) | 4
         self.match_tab = [0] * _MATCH_TAB_SIZE
-        init_w = [128, 192, 256, 320, 320, 288, 256, 192, 384]
+        init_w = [112, 176, 240, 304, 304, 272, 240, 176, 176, 128, 384]
         self.weights = [init_w[:] for _ in range(2048)]
 
 
@@ -284,7 +322,7 @@ def _py_cmix_compress(data: bytes) -> bytes:
             else:
                 break
 
-    hist = [0, 0, 0, 0, 0, 0]
+    hist = [0] * 8
     word_hash = 0
     col_pos = 0
     match_active = False
@@ -316,6 +354,13 @@ def _py_cmix_compress(data: bytes) -> bytes:
         h3_base = _hash_bytes(hist, 3, 0)
         h4_base = _hash_bytes(hist, 4, 0)
         h6_base = _hash_bytes(hist, 6, 0)
+        s2_base = (hist[1] << 8) | hist[3]
+        cls_base = (
+            _byte_class(hist[0])
+            | (_byte_class(hist[1]) << 3)
+            | (_byte_class(hist[2]) << 6)
+            | (_byte_class(hist[3]) << 9)
+        )
 
         for b in range(7, -1, -1):
             bit = (byte_val >> b) & 1
@@ -327,6 +372,8 @@ def _py_cmix_compress(data: bytes) -> bytes:
             i6 = _hash32(h6_base, c0) & (_TAB_BITS_20 - 1)
             iw = _hash32(word_hash, c0) & (_TAB_BITS_19 - 1)
             is_ = _hash32((hist[1] << 8) | (col_pos & 0x3F), c0) & (_TAB_BITS_18 - 1)
+            is2 = _hash32(s2_base, c0) & (_TAB_BITS_18 - 1)
+            ic = _hash32(cls_base, c0) & (_TAB_BITS_18 - 1)
 
             if match_active:
                 m_pred = (data[match_ptr] >> b) & 1
@@ -345,13 +392,15 @@ def _py_cmix_compress(data: bytes) -> bytes:
                 _state_prob(m.t6[i6]),
                 _state_prob(m.tw[iw]),
                 _state_prob(m.ts[is_]),
+                _state_prob(m.ts2[is2]),
+                _state_prob(m.tc[ic]),
                 pm,
             )
 
             ctx_mix = ((hist[0] & 0xE0) << 3) | c0
             w_row = m.weights[ctx_mix]
             total = 0
-            for k in range(9):
+            for k in range(_N_MODELS):
                 total += w_row[k] * _STRETCH_TAB[p[k]]
             logit = max(-2048, min(2047, total >> 11))
             p_mix = _SQUASH_TAB[logit + 2048]
@@ -370,10 +419,12 @@ def _py_cmix_compress(data: bytes) -> bytes:
             _state_update(m.t6, i6, bit)
             _state_update(m.tw, iw, bit)
             _state_update(m.ts, is_, bit)
+            _state_update(m.ts2, is2, bit)
+            _state_update(m.tc, ic, bit)
             _state_update(m.sse, sse_idx, bit)
 
             err = (4096 if bit else 0) - p_mix
-            for k in range(9):
+            for k in range(_N_MODELS):
                 w = w_row[k] + ((err * _STRETCH_TAB[p[k]]) >> 16)
                 w_row[k] = max(-32768, min(32768, w))
 
@@ -389,11 +440,8 @@ def _py_cmix_compress(data: bytes) -> bytes:
             if match_ptr >= pos:
                 match_active = False
 
-        hist[5] = hist[4]
-        hist[4] = hist[3]
-        hist[3] = hist[2]
-        hist[2] = hist[1]
-        hist[1] = hist[0]
+        for i in range(7, 0, -1):
+            hist[i] = hist[i - 1]
         hist[0] = byte_val
         if _is_word_byte(byte_val):
             word_hash = (word_hash * 1315423911 + byte_val) & _AC_MASK32
@@ -461,7 +509,7 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
                 break
         return bit
 
-    hist = [0, 0, 0, 0, 0, 0]
+    hist = [0] * 8
     word_hash = 0
     col_pos = 0
     match_active = False
@@ -491,6 +539,13 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
         h3_base = _hash_bytes(hist, 3, 0)
         h4_base = _hash_bytes(hist, 4, 0)
         h6_base = _hash_bytes(hist, 6, 0)
+        s2_base = (hist[1] << 8) | hist[3]
+        cls_base = (
+            _byte_class(hist[0])
+            | (_byte_class(hist[1]) << 3)
+            | (_byte_class(hist[2]) << 6)
+            | (_byte_class(hist[3]) << 9)
+        )
 
         for b in range(7, -1, -1):
             i0 = c0
@@ -501,6 +556,8 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
             i6 = _hash32(h6_base, c0) & (_TAB_BITS_20 - 1)
             iw = _hash32(word_hash, c0) & (_TAB_BITS_19 - 1)
             is_ = _hash32((hist[1] << 8) | (col_pos & 0x3F), c0) & (_TAB_BITS_18 - 1)
+            is2 = _hash32(s2_base, c0) & (_TAB_BITS_18 - 1)
+            ic = _hash32(cls_base, c0) & (_TAB_BITS_18 - 1)
 
             if match_active:
                 m_pred = (out[match_ptr] >> b) & 1
@@ -519,13 +576,15 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
                 _state_prob(m.t6[i6]),
                 _state_prob(m.tw[iw]),
                 _state_prob(m.ts[is_]),
+                _state_prob(m.ts2[is2]),
+                _state_prob(m.tc[ic]),
                 pm,
             )
 
             ctx_mix = ((hist[0] & 0xE0) << 3) | c0
             w_row = m.weights[ctx_mix]
             total = 0
-            for k in range(9):
+            for k in range(_N_MODELS):
                 total += w_row[k] * _STRETCH_TAB[p[k]]
             logit = max(-2048, min(2047, total >> 11))
             p_mix = _SQUASH_TAB[logit + 2048]
@@ -544,10 +603,12 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
             _state_update(m.t6, i6, bit)
             _state_update(m.tw, iw, bit)
             _state_update(m.ts, is_, bit)
+            _state_update(m.ts2, is2, bit)
+            _state_update(m.tc, ic, bit)
             _state_update(m.sse, sse_idx, bit)
 
             err = (4096 if bit else 0) - p_mix
-            for k in range(9):
+            for k in range(_N_MODELS):
                 w = w_row[k] + ((err * _STRETCH_TAB[p[k]]) >> 16)
                 w_row[k] = max(-32768, min(32768, w))
 
@@ -566,17 +627,234 @@ def _py_cmix_decompress(payload: bytes, out_len: int) -> bytes:
             if match_ptr >= pos:
                 match_active = False
 
-        hist[5] = hist[4]
-        hist[4] = hist[3]
-        hist[3] = hist[2]
-        hist[2] = hist[1]
-        hist[1] = hist[0]
+        for i in range(7, 0, -1):
+            hist[i] = hist[i - 1]
         hist[0] = byte_val
         if _is_word_byte(byte_val):
             word_hash = (word_hash * 1315423911 + byte_val) & _AC_MASK32
         else:
             word_hash = 0
         col_pos = 0 if byte_val == 10 else col_pos + 1
+
+    return bytes(out)
+
+
+def _slot_update(tab: list[int], idx: int, val: int) -> None:
+    st = tab[idx]
+    mask = st >> 16
+    if mask == 0:
+        tab[idx] = 0x010000 | val
+    else:
+        p1 = st & 0xFF
+        if p1 != val:
+            tab[idx] = 0x030000 | (p1 << 8) | val
+
+
+def _collect_preds(
+    c1: list[int],
+    c2: list[int],
+    c3: list[int],
+    c4: list[int],
+    cw: list[int],
+    hist: list[int],
+    word_hash: int,
+) -> Tuple[list[int], bytearray]:
+    i1 = hist[0]
+    i2 = (hist[1] << 8) | hist[0]
+    i3 = _hash_bytes(hist, 3, 0) & (_TAB_BITS_18 - 1)
+    i4 = _hash_bytes(hist, 4, 0) & (_TAB_BITS_19 - 1)
+    iw = _hash32(word_hash, 0) & (_TAB_BITS_18 - 1)
+
+    slots = (c4[i4], c3[i3], cw[iw], c2[i2], c1[i1])
+    cands: list[int] = []
+    seen = bytearray(256)
+    for st in slots:
+        if st >> 16:
+            p1 = st & 0xFF
+            if not seen[p1]:
+                seen[p1] = 1
+                cands.append(p1)
+    for st in slots:
+        if (st >> 16) >= 3:
+            p2 = (st >> 8) & 0xFF
+            if not seen[p2]:
+                seen[p2] = 1
+                cands.append(p2)
+    return cands, seen
+
+
+def _py_prank_forward(data: bytes) -> bytes:
+    n = len(data)
+    c1 = [0] * 256
+    c2 = [0] * 65536
+    c3 = [0] * _TAB_BITS_18
+    c4 = [0] * _TAB_BITS_19
+    cw = [0] * _TAB_BITS_18
+    mtf = list(range(256))
+    hist = [0, 0, 0, 0]
+    word_hash = 0
+    top1_hits = 0
+    top3_hits = 0
+    out = bytearray(12)
+    zero_run = 0
+
+    def flush_zeros() -> None:
+        nonlocal zero_run
+        while zero_run > 0:
+            zero_run -= 1
+            out.append(zero_run & 1)
+            zero_run >>= 1
+
+    for actual in data:
+        cands, seen = _collect_preds(c1, c2, c3, c4, cw, hist, word_hash)
+        try:
+            rank = cands.index(actual)
+        except ValueError:
+            r = len(cands)
+            rank = r
+            for sym in mtf:
+                if sym == actual:
+                    break
+                if not seen[sym]:
+                    r += 1
+            rank = r
+
+        if rank == 0:
+            top1_hits += 1
+        if rank < 3:
+            top3_hits += 1
+
+        if rank == 0:
+            zero_run += 1
+        else:
+            if zero_run:
+                flush_zeros()
+            if rank < 254:
+                out.append(rank + 1)
+            else:
+                out.append(255)
+                out.append(rank - 254)
+
+        i1 = hist[0]
+        i2 = (hist[1] << 8) | hist[0]
+        i3 = _hash_bytes(hist, 3, 0) & (_TAB_BITS_18 - 1)
+        i4 = _hash_bytes(hist, 4, 0) & (_TAB_BITS_19 - 1)
+        iw = _hash32(word_hash, 0) & (_TAB_BITS_18 - 1)
+        _slot_update(c1, i1, actual)
+        _slot_update(c2, i2, actual)
+        _slot_update(c3, i3, actual)
+        _slot_update(c4, i4, actual)
+        _slot_update(cw, iw, actual)
+
+        idx = mtf.index(actual)
+        if idx > 0:
+            mtf.pop(idx)
+            mtf.insert(0, actual)
+
+        hist[3], hist[2], hist[1], hist[0] = hist[2], hist[1], hist[0], actual
+        word_hash = (
+            ((word_hash * 1315423911 + actual) & _AC_MASK32)
+            if _is_word_byte(actual)
+            else 0
+        )
+
+    if zero_run:
+        flush_zeros()
+
+    struct.pack_into("<III", out, 0, n, top1_hits, top3_hits)
+    return bytes(out)
+
+
+def _py_prank_inverse(payload: bytes) -> bytes:
+    if len(payload) < 12:
+        raise CorruptedArchiveError("Truncated PRANK payload")
+    orig_len, _, _ = struct.unpack_from("<III", payload, 0)
+    if orig_len == 0:
+        return b""
+
+    c1 = [0] * 256
+    c2 = [0] * 65536
+    c3 = [0] * _TAB_BITS_18
+    c4 = [0] * _TAB_BITS_19
+    cw = [0] * _TAB_BITS_18
+    mtf = list(range(256))
+    hist = [0, 0, 0, 0]
+    word_hash = 0
+
+    out = bytearray(orig_len)
+    in_pos = 12
+    in_len = len(payload)
+    out_pos = 0
+    pending_zeros = 0
+
+    while out_pos < orig_len:
+        if pending_zeros > 0:
+            pending_zeros -= 1
+            rank = 0
+        else:
+            if in_pos >= in_len:
+                raise CorruptedArchiveError("Truncated PRANK rank stream")
+            b = payload[in_pos]
+            in_pos += 1
+            if b <= 1:
+                run = b + 1
+                weight = 2
+                while in_pos < in_len and payload[in_pos] <= 1:
+                    run += (payload[in_pos] + 1) * weight
+                    in_pos += 1
+                    weight <<= 1
+                pending_zeros = run - 1
+                rank = 0
+            elif b < 255:
+                rank = b - 1
+            else:
+                if in_pos >= in_len:
+                    raise CorruptedArchiveError("Truncated PRANK escape")
+                rank = 254 + payload[in_pos]
+                in_pos += 1
+                if rank > 255:
+                    raise CorruptedArchiveError("Invalid PRANK rank")
+
+        cands, seen = _collect_preds(c1, c2, c3, c4, cw, hist, word_hash)
+        if rank < len(cands):
+            actual = cands[rank]
+        else:
+            r = len(cands)
+            actual = -1
+            for sym in mtf:
+                if not seen[sym]:
+                    if r == rank:
+                        actual = sym
+                        break
+                    r += 1
+            if actual < 0:
+                raise CorruptedArchiveError("PRANK symbol lookup failed")
+
+        out[out_pos] = actual
+        out_pos += 1
+
+        i1 = hist[0]
+        i2 = (hist[1] << 8) | hist[0]
+        i3 = _hash_bytes(hist, 3, 0) & (_TAB_BITS_18 - 1)
+        i4 = _hash_bytes(hist, 4, 0) & (_TAB_BITS_19 - 1)
+        iw = _hash32(word_hash, 0) & (_TAB_BITS_18 - 1)
+        _slot_update(c1, i1, actual)
+        _slot_update(c2, i2, actual)
+        _slot_update(c3, i3, actual)
+        _slot_update(c4, i4, actual)
+        _slot_update(cw, iw, actual)
+
+        idx = mtf.index(actual)
+        if idx > 0:
+            mtf.pop(idx)
+            mtf.insert(0, actual)
+
+        hist[3], hist[2], hist[1], hist[0] = hist[2], hist[1], hist[0], actual
+        word_hash = (
+            ((word_hash * 1315423911 + actual) & _AC_MASK32)
+            if _is_word_byte(actual)
+            else 0
+        )
 
     return bytes(out)
 
@@ -654,7 +932,7 @@ def _py_bwt_inverse(data: bytes, primary_idx: int) -> bytes:
 def cmix_compress(
     data: bytes, backend: Literal["auto", "c", "python"] = "auto"
 ) -> bytes:
-    """Compress `data` with the PAQ-style bit-level context mixer."""
+    """Compress `data` with the PAQ-style 11-model bit-level context mixer."""
     if not data:
         return b""
     use_c = backend == "c" or (backend == "auto" and has_c_kernel())
@@ -703,6 +981,73 @@ def cmix_decompress(
                 raise CorruptedArchiveError("C99 bh_cmix_decompress failed")
             return bytes(out_buf)
     return _py_cmix_decompress(payload, orig_len)
+
+
+def prank_forward(
+    data: bytes, backend: Literal["auto", "c", "python"] = "auto"
+) -> bytes:
+    """Apply O(1) Online Multi-Order Predictive Rank Transform + RLE0."""
+    use_c = backend == "c" or (backend == "auto" and has_c_kernel())
+    if use_c:
+        lib = _load_c_lib()
+        if lib is None:
+            if backend == "c":
+                raise BlackHoleError("C99 PRANK kernel requested but unavailable")
+        else:
+            out_ptr = ctypes.POINTER(ctypes.c_uint8)()
+            out_len = ctypes.c_size_t(0)
+            t1 = ctypes.c_uint32(0)
+            t3 = ctypes.c_uint32(0)
+            rc = lib.bh_prank_forward(
+                _c_buf(data),
+                len(data),
+                ctypes.byref(out_ptr),
+                ctypes.byref(out_len),
+                ctypes.byref(t1),
+                ctypes.byref(t3),
+            )
+            if rc != 0:
+                raise BlackHoleError("C99 bh_prank_forward failed")
+            try:
+                return ctypes.string_at(out_ptr, out_len.value)
+            finally:
+                lib.bh_free(out_ptr)
+    return _py_prank_forward(data)
+
+
+def prank_inverse(
+    payload: bytes, backend: Literal["auto", "c", "python"] = "auto"
+) -> bytes:
+    """Invert PRANK predictive rank stream back to exact original bytes."""
+    use_c = backend == "c" or (backend == "auto" and has_c_kernel())
+    if use_c:
+        lib = _load_c_lib()
+        if lib is None:
+            if backend == "c":
+                raise BlackHoleError("C99 PRANK kernel requested but unavailable")
+        else:
+            out_ptr = ctypes.POINTER(ctypes.c_uint8)()
+            out_len = ctypes.c_size_t(0)
+            rc = lib.bh_prank_inverse(
+                _c_buf(payload),
+                len(payload),
+                ctypes.byref(out_ptr),
+                ctypes.byref(out_len),
+            )
+            if rc != 0:
+                raise CorruptedArchiveError("C99 bh_prank_inverse failed")
+            try:
+                return ctypes.string_at(out_ptr, out_len.value)
+            finally:
+                lib.bh_free(out_ptr)
+    return _py_prank_inverse(payload)
+
+
+def prank_stats(payload: bytes) -> Tuple[int, int, int]:
+    """Read (orig_len, top1_hits, top3_hits) from a PRANK header."""
+    if len(payload) < 12:
+        raise CorruptedArchiveError("Truncated PRANK header")
+    return struct.unpack_from("<III", payload, 0)
 
 
 def bwt_forward(

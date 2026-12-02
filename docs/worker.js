@@ -31,6 +31,8 @@ function configureNativeBridge(enabled) {
       callNativeBridge("cmixDecompress", u8, outLen),
     zlibCompress: (u8) => callNativeBridge("zlibCompress", u8),
     zlibDecompress: (u8) => callNativeBridge("zlibDecompress", u8),
+    prankForward: (u8) => callNativeBridge("prankForward", u8),
+    prankInverse: (u8) => callNativeBridge("prankInverse", u8),
   });
 }
 

@@ -8,7 +8,16 @@ from .archive import (
     decompress_path,
     inspect_archive,
 )
-from .cmix import bwt_forward, bwt_inverse, cmix_compress, cmix_decompress, has_c_kernel
+from .cmix import (
+    bwt_forward,
+    bwt_inverse,
+    cmix_compress,
+    cmix_decompress,
+    has_c_kernel,
+    prank_forward,
+    prank_inverse,
+    prank_stats,
+)
 from .errors import (
     BlackHoleError,
     CorruptedArchiveError,

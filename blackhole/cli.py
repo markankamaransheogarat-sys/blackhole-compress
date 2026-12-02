@@ -17,11 +17,16 @@ def _cmd_compress(args: argparse.Namespace) -> int:
     dst = Path(args.output) if args.output else Path(f"{src}.bh")
     stats = compress_path(src, dst, mode=args.mode)
     pipes = ", ".join(f"{k}({v})" for k, v in sorted(stats.pipelines.items()))
+    bpb = (
+        (stats.compressed_bytes * 8.0 / stats.original_bytes)
+        if stats.original_bytes
+        else 0.0
+    )
     print(
         f"Compressed {src} -> {dst}\n"
         f"  Mode:        {args.mode} (C99 kernel: {'on' if has_c_kernel() else 'python-fallback'})\n"
         f"  Original:    {stats.original_bytes:,} bytes ({stats.file_count} file(s))\n"
-        f"  Compressed:  {stats.compressed_bytes:,} bytes\n"
+        f"  Compressed:  {stats.compressed_bytes:,} bytes ({bpb:.3f} bits/byte)\n"
         f"  Ratio:       {stats.ratio:.2f}x (saved {stats.space_saved_pct:.2f}%)\n"
         f"  Chunks:      {stats.unique_chunks}/{stats.total_chunks} unique "
         f"(dedup saved {stats.dedup_saved_bytes:,} bytes)\n"
@@ -97,7 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument(
         "-m",
         "--mode",
-        choices=["fast", "balanced", "singularity", "cmix"],
+        choices=["fast", "balanced", "singularity", "cmix", "predict"],
         default="balanced",
         help="Compression strategy preset (default: balanced).",
     )

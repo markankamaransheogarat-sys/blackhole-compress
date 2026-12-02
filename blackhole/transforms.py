@@ -12,7 +12,7 @@ import zlib
 from collections import Counter
 from typing import List, Tuple
 
-from .cmix import bwt_forward, bwt_inverse
+from .cmix import bwt_forward, bwt_inverse, prank_forward, prank_inverse
 from .errors import CorruptedArchiveError, UnsupportedFeatureError
 
 TRANSFORM_RAW = 0
@@ -25,6 +25,7 @@ TRANSFORM_REPACK = 6
 TRANSFORM_PRED2 = 7
 TRANSFORM_MIDOUT = 8
 TRANSFORM_GRAMMAR = 9
+TRANSFORM_PRANK = 10
 
 TRANSFORM_NAMES = {
     TRANSFORM_RAW: "RAW",
@@ -37,6 +38,7 @@ TRANSFORM_NAMES = {
     TRANSFORM_PRED2: "PRED2",
     TRANSFORM_MIDOUT: "MIDOUT-W53",
     TRANSFORM_GRAMMAR: "REPAIR-CFG",
+    TRANSFORM_PRANK: "PRANK-AI",
 }
 
 _BWT_CHUNK_SIZE = 256 * 1024
@@ -1236,6 +1238,8 @@ def apply_transform(transform_id: int, data: bytes) -> bytes | None:
         return midout_forward(data)
     if transform_id == TRANSFORM_GRAMMAR:
         return grammar_forward(data)
+    if transform_id == TRANSFORM_PRANK:
+        return prank_forward(data) if len(data) >= 64 else None
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")
 
 
@@ -1261,4 +1265,6 @@ def invert_transform(transform_id: int, payload: bytes) -> bytes:
         return midout_inverse(payload)
     if transform_id == TRANSFORM_GRAMMAR:
         return grammar_inverse(payload)
+    if transform_id == TRANSFORM_PRANK:
+        return prank_inverse(payload)
     raise UnsupportedFeatureError(f"Unknown transform ID: {transform_id}")

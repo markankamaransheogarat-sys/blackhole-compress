@@ -41,6 +41,10 @@ worker.onmessage = (e) => {
         b64Out = androidBridge.nativeZlibCompress(b64In);
       } else if (msg.method === "zlibDecompress") {
         b64Out = androidBridge.nativeZlibDecompress(b64In);
+      } else if (msg.method === "prankForward") {
+        b64Out = androidBridge.nativePrankForward(b64In);
+      } else if (msg.method === "prankInverse") {
+        b64Out = androidBridge.nativePrankInverse(b64In);
       } else {
         throw new Error(`Неизвестный метод native-моста: ${msg.method}`);
       }
@@ -413,6 +417,10 @@ function renderResults(stats, archiveBytes, verifiedLabel) {
   );
   document.getElementById("kpiEntropy").textContent =
     `${stats.entropy.toFixed(2)} б/Б`;
+  document.getElementById("kpiBpb").textContent =
+    stats.bpb != null ? `${stats.bpb.toFixed(2)} б/Б` : "—";
+  document.getElementById("kpiTop1").textContent =
+    stats.top1HitPct != null ? `${stats.top1HitPct.toFixed(1)}%` : "—";
   document.getElementById("kpiDedup").textContent = fmtBytes(
     stats.dedupSavedBytes,
   );
@@ -432,10 +440,14 @@ function renderResults(stats, archiveBytes, verifiedLabel) {
       `Этот файл уже сжат внутри (фото/видео/архив/PDF) либо содержит случайный шум. Без потери данных ужать его сильнее математически нельзя, поэтому сработал <code>STORE</code> — файл сохранён как есть без раздувания.`;
   } else {
     resultExplain.className = "explain-banner good";
+    const predNote =
+      stats.top1HitPct != null
+        ? ` Предиктор угадал <strong>${stats.top1HitPct.toFixed(1)}%</strong> байт с 1-й попытки (топ-3: ${stats.top3HitPct.toFixed(1)}%), сжав поток с <code>${stats.entropy.toFixed(2)}</code> до <code>${(stats.bpb || 0).toFixed(2)} бит/Б</code>.`
+        : "";
     resultExplain.innerHTML =
       `<strong>Сработала связка <code>${winPipe}</code>:</strong><br/>` +
       `Размер уменьшился с <strong>${fmtBytes(stats.originalBytes || currentBytes.length)}</strong> до <strong>${fmtBytes(stats.compressedBytes)}</strong> (` +
-      `экономия <strong>${stats.savedPct.toFixed(1)}%</strong>) со 100% побитовым восстановлением.`;
+      `экономия <strong>${stats.savedPct.toFixed(1)}%</strong>) со 100% побитовым восстановлением.${predNote}`;
   }
 
   const raceList = document.getElementById("raceList");

@@ -19,6 +19,7 @@ from .transforms import (
     TRANSFORM_GRAMMAR,
     TRANSFORM_MIDOUT,
     TRANSFORM_NAMES,
+    TRANSFORM_PRANK,
     TRANSFORM_PRED2,
     TRANSFORM_RAW,
     TRANSFORM_REPACK,
@@ -41,7 +42,7 @@ CODEC_NAMES = {
     CODEC_CMIX: "BH-CMIX",
 }
 
-ModeType = Literal["fast", "balanced", "singularity", "cmix"]
+ModeType = Literal["fast", "balanced", "singularity", "cmix", "predict"]
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,11 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
         if bcj is not None:
             transform_candidates[TRANSFORM_BCJ] = bcj
 
+    if mode in ("balanced", "singularity", "predict"):
+        prk = apply_transform(TRANSFORM_PRANK, data)
+        if prk is not None:
+            transform_candidates[TRANSFORM_PRANK] = prk
+
     if mode == "singularity":
         bwt = apply_transform(TRANSFORM_BWT, data)
         if bwt is not None:
@@ -181,6 +187,18 @@ def compress_chunk(data: bytes, mode: ModeType = "balanced") -> EncodedChunk:
     elif mode == "cmix":
         for tid in transform_candidates:
             pairs.append((tid, CODEC_CMIX))
+    elif mode == "predict":
+        # Dedicated predictive-compression mode: race predictive transforms across CMIX & LZMA2
+        for tid in transform_candidates:
+            if tid in (
+                TRANSFORM_PRANK,
+                TRANSFORM_PRED2,
+                TRANSFORM_MIDOUT,
+                TRANSFORM_COLUMNAR,
+                TRANSFORM_RAW,
+            ):
+                pairs.append((tid, CODEC_CMIX))
+                pairs.append((tid, CODEC_LZMA))
     elif mode == "balanced":
         for tid in transform_candidates:
             pairs.append((tid, CODEC_LZMA))

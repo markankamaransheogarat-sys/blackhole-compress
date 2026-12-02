@@ -123,6 +123,7 @@ def run_benchmarks() -> List[Dict]:
         competitors.extend(
             [
                 ("bh-cmix", lambda d: compress_bytes(d, mode="cmix")),
+                ("bh-predict", lambda d: compress_bytes(d, mode="predict")),
                 ("bh-balanced", lambda d: compress_bytes(d, mode="balanced")),
                 ("bh-singularity", lambda d: compress_bytes(d, mode="singularity")),
             ]

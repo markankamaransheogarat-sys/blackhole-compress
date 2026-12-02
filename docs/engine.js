@@ -17,6 +17,9 @@ export const TRANSFORM_BCJ = 4;
 export const TRANSFORM_DICT = 5;
 export const TRANSFORM_REPACK = 6;
 export const TRANSFORM_PRED2 = 7;
+export const TRANSFORM_MIDOUT = 8;
+export const TRANSFORM_GRAMMAR = 9;
+export const TRANSFORM_PRANK = 10;
 
 export const CODEC_STORE = 0;
 export const CODEC_ZLIB = 1;
@@ -31,6 +34,9 @@ export const TRANSFORM_NAMES = {
   [TRANSFORM_DICT]: "DICT",
   [TRANSFORM_REPACK]: "REPACK",
   [TRANSFORM_PRED2]: "PRED2",
+  [TRANSFORM_MIDOUT]: "MIDOUT-W53",
+  [TRANSFORM_GRAMMAR]: "REPAIR-CFG",
+  [TRANSFORM_PRANK]: "PRANK-AI",
 };
 
 export const CODEC_NAMES = {
@@ -332,6 +338,18 @@ function isWordByte(b) {
   );
 }
 
+function byteClass(b) {
+  if (b >= 97 && b <= 122) return 2;
+  if (b >= 65 && b <= 90) return 3;
+  if (b >= 48 && b <= 57) return 4;
+  if (b === 32 || b === 10 || b === 13 || b === 9) return 1;
+  if (b >= 33 && b <= 126) return 5;
+  if (b >= 128) return 6;
+  return 0;
+}
+
+const N_MODELS = 11;
+
 function createCmixModel() {
   const t0 = new Uint16Array(256).fill(0x8000);
   const t1 = new Uint16Array(65536).fill(0x8000);
@@ -341,6 +359,8 @@ function createCmixModel() {
   const t6 = new Uint16Array(TAB_BITS_20).fill(0x8000);
   const tw = new Uint16Array(TAB_BITS_19).fill(0x8000);
   const ts = new Uint16Array(TAB_BITS_18).fill(0x8000);
+  const ts2 = new Uint16Array(TAB_BITS_18).fill(0x8000);
+  const tc = new Uint16Array(TAB_BITS_18).fill(0x8000);
   const sse = new Uint16Array(8192);
   for (let c = 0; c < 256; c++) {
     for (let q = 0; q < 32; q++) {
@@ -349,13 +369,13 @@ function createCmixModel() {
     }
   }
   const matchTab = new Uint32Array(MATCH_TAB_SIZE);
-  const weights = new Int32Array(2048 * 9);
-  const initW = [128, 192, 256, 320, 320, 288, 256, 192, 384];
+  const weights = new Int32Array(2048 * N_MODELS);
+  const initW = [112, 176, 240, 304, 304, 272, 240, 176, 176, 128, 384];
   for (let c = 0; c < 2048; c++) {
-    const base = c * 9;
-    for (let k = 0; k < 9; k++) weights[base + k] = initW[k];
+    const base = c * N_MODELS;
+    for (let k = 0; k < N_MODELS; k++) weights[base + k] = initW[k];
   }
-  return { t0, t1, t2, t3, t4, t6, tw, ts, sse, matchTab, weights };
+  return { t0, t1, t2, t3, t4, t6, tw, ts, ts2, tc, sse, matchTab, weights };
 }
 
 function stateProb(s) {
@@ -444,8 +464,8 @@ export function cmixCompress(input) {
     }
   }
 
-  const hist = new Uint8Array(6);
-  const pArr = new Uint16Array(9);
+  const hist = new Uint8Array(8);
+  const pArr = new Uint16Array(N_MODELS);
   let wordHash = 0;
   let colPos = 0;
   let matchActive = false;
@@ -480,6 +500,12 @@ export function cmixCompress(input) {
     const h3Base = hashBytes(hist, 3, 0);
     const h4Base = hashBytes(hist, 4, 0);
     const h6Base = hashBytes(hist, 6, 0);
+    const s2Base = (hist[1] << 8) | hist[3];
+    const clsBase =
+      byteClass(hist[0]) |
+      (byteClass(hist[1]) << 3) |
+      (byteClass(hist[2]) << 6) |
+      (byteClass(hist[3]) << 9);
 
     for (let b = 7; b >= 0; b--) {
       const bit = (byteVal >>> b) & 1;
@@ -492,6 +518,8 @@ export function cmixCompress(input) {
       const iw = hash32(wordHash, c0) & (TAB_BITS_19 - 1);
       const isIdx =
         hash32((hist[1] << 8) | (colPos & 0x3f), c0) & (TAB_BITS_18 - 1);
+      const is2 = hash32(s2Base, c0) & (TAB_BITS_18 - 1);
+      const ic = hash32(clsBase, c0) & (TAB_BITS_18 - 1);
 
       pArr[0] = stateProb(m.t0[i0]);
       pArr[1] = stateProb(m.t1[i1]);
@@ -501,19 +529,21 @@ export function cmixCompress(input) {
       pArr[5] = stateProb(m.t6[i6]);
       pArr[6] = stateProb(m.tw[iw]);
       pArr[7] = stateProb(m.ts[isIdx]);
+      pArr[8] = stateProb(m.ts2[is2]);
+      pArr[9] = stateProb(m.tc[ic]);
 
       let mPred = 0;
       if (matchActive) {
         mPred = (input[matchPtr] >>> b) & 1;
         const boost = Math.min(1950, 400 + matchLen * 180);
-        pArr[8] = mPred ? 2048 + boost : 2048 - boost;
+        pArr[10] = mPred ? 2048 + boost : 2048 - boost;
       } else {
-        pArr[8] = 2048;
+        pArr[10] = 2048;
       }
 
-      const wBase = (((hist[0] & 0xe0) << 3) | c0) * 9;
+      const wBase = (((hist[0] & 0xe0) << 3) | c0) * N_MODELS;
       let sum = 0;
-      for (let k = 0; k < 9; k++) {
+      for (let k = 0; k < N_MODELS; k++) {
         sum += m.weights[wBase + k] * STRETCH_TAB[pArr[k]];
       }
       const logit = Math.max(-2048, Math.min(2047, Math.floor(sum / 2048)));
@@ -533,10 +563,12 @@ export function cmixCompress(input) {
       stateUpdate(m.t6, i6, bit);
       stateUpdate(m.tw, iw, bit);
       stateUpdate(m.ts, isIdx, bit);
+      stateUpdate(m.ts2, is2, bit);
+      stateUpdate(m.tc, ic, bit);
       stateUpdate(m.sse, sseIdx, bit);
 
       const err = (bit ? 4096 : 0) - pMix;
-      for (let k = 0; k < 9; k++) {
+      for (let k = 0; k < N_MODELS; k++) {
         const prod = err * STRETCH_TAB[pArr[k]];
         const delta = Math.floor(prod / 65536);
         let w = m.weights[wBase + k] + delta;
@@ -558,6 +590,8 @@ export function cmixCompress(input) {
       if (matchPtr >= pos) matchActive = false;
     }
 
+    hist[7] = hist[6];
+    hist[6] = hist[5];
     hist[5] = hist[4];
     hist[4] = hist[3];
     hist[3] = hist[2];
@@ -633,8 +667,8 @@ export function cmixDecompress(payload, outLen) {
     return bit;
   }
 
-  const hist = new Uint8Array(6);
-  const pArr = new Uint16Array(9);
+  const hist = new Uint8Array(8);
+  const pArr = new Uint16Array(N_MODELS);
   let wordHash = 0;
   let colPos = 0;
   let matchActive = false;
@@ -668,6 +702,12 @@ export function cmixDecompress(payload, outLen) {
     const h3Base = hashBytes(hist, 3, 0);
     const h4Base = hashBytes(hist, 4, 0);
     const h6Base = hashBytes(hist, 6, 0);
+    const s2Base = (hist[1] << 8) | hist[3];
+    const clsBase =
+      byteClass(hist[0]) |
+      (byteClass(hist[1]) << 3) |
+      (byteClass(hist[2]) << 6) |
+      (byteClass(hist[3]) << 9);
 
     for (let b = 7; b >= 0; b--) {
       const i0 = c0;
@@ -679,6 +719,8 @@ export function cmixDecompress(payload, outLen) {
       const iw = hash32(wordHash, c0) & (TAB_BITS_19 - 1);
       const isIdx =
         hash32((hist[1] << 8) | (colPos & 0x3f), c0) & (TAB_BITS_18 - 1);
+      const is2 = hash32(s2Base, c0) & (TAB_BITS_18 - 1);
+      const ic = hash32(clsBase, c0) & (TAB_BITS_18 - 1);
 
       pArr[0] = stateProb(m.t0[i0]);
       pArr[1] = stateProb(m.t1[i1]);
@@ -688,19 +730,21 @@ export function cmixDecompress(payload, outLen) {
       pArr[5] = stateProb(m.t6[i6]);
       pArr[6] = stateProb(m.tw[iw]);
       pArr[7] = stateProb(m.ts[isIdx]);
+      pArr[8] = stateProb(m.ts2[is2]);
+      pArr[9] = stateProb(m.tc[ic]);
 
       let mPred = 0;
       if (matchActive) {
         mPred = (out[matchPtr] >>> b) & 1;
         const boost = Math.min(1950, 400 + matchLen * 180);
-        pArr[8] = mPred ? 2048 + boost : 2048 - boost;
+        pArr[10] = mPred ? 2048 + boost : 2048 - boost;
       } else {
-        pArr[8] = 2048;
+        pArr[10] = 2048;
       }
 
-      const wBase = (((hist[0] & 0xe0) << 3) | c0) * 9;
+      const wBase = (((hist[0] & 0xe0) << 3) | c0) * N_MODELS;
       let sum = 0;
-      for (let k = 0; k < 9; k++) {
+      for (let k = 0; k < N_MODELS; k++) {
         sum += m.weights[wBase + k] * STRETCH_TAB[pArr[k]];
       }
       const logit = Math.max(-2048, Math.min(2047, Math.floor(sum / 2048)));
@@ -720,10 +764,12 @@ export function cmixDecompress(payload, outLen) {
       stateUpdate(m.t6, i6, bit);
       stateUpdate(m.tw, iw, bit);
       stateUpdate(m.ts, isIdx, bit);
+      stateUpdate(m.ts2, is2, bit);
+      stateUpdate(m.tc, ic, bit);
       stateUpdate(m.sse, sseIdx, bit);
 
       const err = (bit ? 4096 : 0) - pMix;
-      for (let k = 0; k < 9; k++) {
+      for (let k = 0; k < N_MODELS; k++) {
         const prod = err * STRETCH_TAB[pArr[k]];
         const delta = Math.floor(prod / 65536);
         let w = m.weights[wBase + k] + delta;
@@ -748,6 +794,8 @@ export function cmixDecompress(payload, outLen) {
       if (matchPtr >= pos) matchActive = false;
     }
 
+    hist[7] = hist[6];
+    hist[6] = hist[5];
     hist[5] = hist[4];
     hist[4] = hist[3];
     hist[3] = hist[2];
@@ -1312,13 +1360,417 @@ export function pred2Inverse(payload) {
   return out;
 }
 
-export function invertTransform(tid, payload) {
+function toSigned(v, bits) {
+  if (bits === 8) return (v << 24) >> 24;
+  if (bits === 16) return (v << 16) >> 16;
+  return v | 0;
+}
+
+function cdf53ForwardStep(arr, bits, mask) {
+  const n = arr.length;
+  const le = (n + 1) >> 1;
+  const lo = n >> 1;
+  const even = new Array(le);
+  const odd = new Array(lo);
+  for (let i = 0; i < le; i++) even[i] = arr[i * 2];
+  for (let i = 0; i < lo; i++) odd[i] = arr[i * 2 + 1];
+
+  const d = new Array(lo);
+  for (let i = 0; i < lo; i++) {
+    const left = toSigned(even[i], bits);
+    const right = i + 1 < le ? toSigned(even[i + 1], bits) : left;
+    const pred = Math.floor((left + right) / 2);
+    d[i] = (odd[i] - pred) & mask;
+    if (bits === 32) d[i] = d[i] >>> 0;
+  }
+  const s = new Array(le);
+  for (let i = 0; i < le; i++) {
+    const dl =
+      i > 0 ? toSigned(d[i - 1], bits) : lo > 0 ? toSigned(d[0], bits) : 0;
+    const dr =
+      i < lo ? toSigned(d[i], bits) : lo > 0 ? toSigned(d[lo - 1], bits) : 0;
+    const upd = Math.floor((dl + dr + 2) / 4);
+    s[i] = (even[i] + upd) & mask;
+    if (bits === 32) s[i] = s[i] >>> 0;
+  }
+  return [s, d];
+}
+
+function cdf53InverseStep(s, d, bits, mask) {
+  const le = s.length;
+  const lo = d.length;
+  const even = new Array(le);
+  for (let i = 0; i < le; i++) {
+    const dl =
+      i > 0 ? toSigned(d[i - 1], bits) : lo > 0 ? toSigned(d[0], bits) : 0;
+    const dr =
+      i < lo ? toSigned(d[i], bits) : lo > 0 ? toSigned(d[lo - 1], bits) : 0;
+    const upd = Math.floor((dl + dr + 2) / 4);
+    even[i] = (s[i] - upd) & mask;
+    if (bits === 32) even[i] = even[i] >>> 0;
+  }
+  const out = new Array(le + lo);
+  for (let i = 0; i < le; i++) out[i * 2] = even[i];
+  for (let i = 0; i < lo; i++) {
+    const left = toSigned(even[i], bits);
+    const right = i + 1 < le ? toSigned(even[i + 1], bits) : left;
+    const pred = Math.floor((left + right) / 2);
+    let val = (d[i] + pred) & mask;
+    if (bits === 32) val = val >>> 0;
+    out[i * 2 + 1] = val;
+  }
+  return out;
+}
+
+function readWords(data, ws, nWords) {
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const arr = new Array(nWords);
+  if (ws === 1) for (let i = 0; i < nWords; i++) arr[i] = data[i];
+  else if (ws === 2)
+    for (let i = 0; i < nWords; i++) arr[i] = dv.getUint16(i * 2, true);
+  else for (let i = 0; i < nWords; i++) arr[i] = dv.getUint32(i * 4, true);
+  return arr;
+}
+
+function writeWords(arr, ws, out, byteOff) {
+  const dv = new DataView(
+    out.buffer,
+    out.byteOffset + byteOff,
+    arr.length * ws,
+  );
+  if (ws === 1) for (let i = 0; i < arr.length; i++) out[byteOff + i] = arr[i];
+  else if (ws === 2)
+    for (let i = 0; i < arr.length; i++) dv.setUint16(i * 2, arr[i], true);
+  else for (let i = 0; i < arr.length; i++) dv.setUint32(i * 4, arr[i], true);
+}
+
+export function midoutEncodeWs(data, ws, maxLevels = 4) {
+  const bits = ws * 8;
+  const mask = bits === 32 ? 0xffffffff : (1 << bits) - 1;
+  const nWords = Math.floor(data.length / ws);
+  const tailLen = data.length - nWords * ws;
+  let curr = readWords(data, ws, nWords);
+  const details = [];
+  for (let l = 0; l < maxLevels; l++) {
+    if (curr.length < 4) break;
+    const [s, d] = cdf53ForwardStep(curr, bits, mask);
+    details.push(d);
+    curr = s;
+  }
+  const nwVar = encodeUvarint(nWords);
+  const tlVar = encodeUvarint(tailLen);
+  const out = new Uint8Array(2 + nwVar.length + tlVar.length + data.length);
+  out[0] = ws;
+  out[1] = details.length;
+  out.set(nwVar, 2);
+  out.set(tlVar, 2 + nwVar.length);
+  let pos = 2 + nwVar.length + tlVar.length;
+  writeWords(curr, ws, out, pos);
+  pos += curr.length * ws;
+  for (let i = details.length - 1; i >= 0; i--) {
+    writeWords(details[i], ws, out, pos);
+    pos += details[i].length * ws;
+  }
+  if (tailLen > 0) out.set(data.subarray(nWords * ws), pos);
+  return out;
+}
+
+export function midoutForward(data) {
+  if (data.length < 64) return null;
+  const sLen = Math.min(data.length, 16384);
+  const sample = data.subarray(0, sLen - (sLen % 4));
+  if (sample.length < 32) return null;
+  let bestEnt = shannonEntropy(sample) - 0.15;
+  let bestWs = null;
+  for (const ws of [4, 2, 1]) {
+    const enc = midoutEncodeWs(sample, ws);
+    const ent = shannonEntropy(enc.subarray(4));
+    if (ent < bestEnt) {
+      bestEnt = ent;
+      bestWs = ws;
+    }
+  }
+  return bestWs ? midoutEncodeWs(data, bestWs) : null;
+}
+
+export function midoutInverse(payload) {
+  const ws = payload[0];
+  const levels = payload[1];
+  let nWords, tailLen, off;
+  [nWords, off] = decodeUvarint(payload, 2);
+  [tailLen, off] = decodeUvarint(payload, off);
+  const bits = ws * 8;
+  const mask = bits === 32 ? 0xffffffff : (1 << bits) - 1;
+  const lengths = [];
+  let curLen = nWords;
+  for (let i = 0; i < levels; i++) {
+    lengths.push(curLen >> 1);
+    curLen = (curLen + 1) >> 1;
+  }
+  let curr = readWords(payload.subarray(off, off + curLen * ws), ws, curLen);
+  off += curLen * ws;
+  for (let i = levels - 1; i >= 0; i--) {
+    const lo = lengths[i];
+    const d = readWords(payload.subarray(off, off + lo * ws), ws, lo);
+    off += lo * ws;
+    curr = cdf53InverseStep(curr, d, bits, mask);
+  }
+  const out = new Uint8Array(nWords * ws + tailLen);
+  writeWords(curr, ws, out, 0);
+  if (tailLen > 0) out.set(payload.subarray(off), nWords * ws);
+  return out;
+}
+
+function slotUpdate(tab, idx, val) {
+  const st = tab[idx];
+  if (st >>> 16 === 0) {
+    tab[idx] = 0x010000 | val;
+  } else {
+    const p1 = st & 0xff;
+    if (p1 !== val) {
+      tab[idx] = 0x030000 | (p1 << 8) | val;
+    }
+  }
+}
+
+function collectPreds(c1, c2, c3, c4, cw, hist, wordHash, cands, seen) {
+  const i1 = hist[0];
+  const i2 = (hist[1] << 8) | hist[0];
+  const i3 = hashBytes(hist, 3, 0) & (TAB_BITS_18 - 1);
+  const i4 = hashBytes(hist, 4, 0) & (TAB_BITS_19 - 1);
+  const iw = hash32(wordHash, 0) & (TAB_BITS_18 - 1);
+  const slots = [c4[i4], c3[i3], cw[iw], c2[i2], c1[i1]];
+  let k = 0;
+  for (let s = 0; s < 5; s++) {
+    const st = slots[s];
+    if (st >>> 16) {
+      const p1 = st & 0xff;
+      if (!seen[p1]) {
+        seen[p1] = 1;
+        cands[k++] = p1;
+      }
+    }
+  }
+  for (let s = 0; s < 5; s++) {
+    const st = slots[s];
+    if (st >>> 16 >= 3) {
+      const p2 = (st >>> 8) & 0xff;
+      if (!seen[p2]) {
+        seen[p2] = 1;
+        cands[k++] = p2;
+      }
+    }
+  }
+  return k;
+}
+
+export function prankForward(data) {
+  const n = data.length;
+  const c1 = new Uint32Array(256);
+  const c2 = new Uint32Array(65536);
+  const c3 = new Uint32Array(TAB_BITS_18);
+  const c4 = new Uint32Array(TAB_BITS_19);
+  const cw = new Uint32Array(TAB_BITS_18);
+  const mtf = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) mtf[i] = i;
+  const hist = new Uint8Array(4);
+  const cands = new Uint8Array(10);
+  const seen = new Uint8Array(256);
+  let wordHash = 0;
+  let top1Hits = 0;
+  let top3Hits = 0;
+  const out = new Uint8Array(12 + n * 2 + 16);
+  let outPos = 12;
+  let zeroRun = 0;
+
+  function flushZeros() {
+    while (zeroRun > 0) {
+      zeroRun -= 1;
+      out[outPos++] = zeroRun & 1;
+      zeroRun >>>= 1;
+    }
+  }
+
+  for (let pos = 0; pos < n; pos++) {
+    const actual = data[pos];
+    seen.fill(0);
+    const k = collectPreds(c1, c2, c3, c4, cw, hist, wordHash, cands, seen);
+    let rank = -1;
+    for (let j = 0; j < k; j++) {
+      if (cands[j] === actual) {
+        rank = j;
+        break;
+      }
+    }
+    if (rank < 0) {
+      let r = k;
+      for (let m = 0; m < 256; m++) {
+        const sym = mtf[m];
+        if (sym === actual) {
+          rank = r;
+          break;
+        }
+        if (!seen[sym]) r++;
+      }
+    }
+    if (rank === 0) top1Hits++;
+    if (rank < 3) top3Hits++;
+
+    if (rank === 0) {
+      zeroRun++;
+    } else {
+      if (zeroRun > 0) flushZeros();
+      if (rank < 254) out[outPos++] = rank + 1;
+      else {
+        out[outPos++] = 255;
+        out[outPos++] = rank - 254;
+      }
+    }
+
+    const i1 = hist[0];
+    const i2 = (hist[1] << 8) | hist[0];
+    const i3 = hashBytes(hist, 3, 0) & (TAB_BITS_18 - 1);
+    const i4 = hashBytes(hist, 4, 0) & (TAB_BITS_19 - 1);
+    const iw = hash32(wordHash, 0) & (TAB_BITS_18 - 1);
+    slotUpdate(c1, i1, actual);
+    slotUpdate(c2, i2, actual);
+    slotUpdate(c3, i3, actual);
+    slotUpdate(c4, i4, actual);
+    slotUpdate(cw, iw, actual);
+
+    let idx = 0;
+    while (mtf[idx] !== actual) idx++;
+    if (idx > 0) {
+      for (let j = idx; j > 0; j--) mtf[j] = mtf[j - 1];
+      mtf[0] = actual;
+    }
+    hist[3] = hist[2];
+    hist[2] = hist[1];
+    hist[1] = hist[0];
+    hist[0] = actual;
+    wordHash = isWordByte(actual)
+      ? (Math.imul(wordHash, 1315423911) + actual) >>> 0
+      : 0;
+  }
+  if (zeroRun > 0) flushZeros();
+
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, n, true);
+  dv.setUint32(4, top1Hits, true);
+  dv.setUint32(8, top3Hits, true);
+  return out.subarray(0, outPos);
+}
+
+export function prankInverse(payload) {
+  const dv = new DataView(
+    payload.buffer,
+    payload.byteOffset,
+    payload.byteLength,
+  );
+  const origLen = dv.getUint32(0, true);
+  if (origLen === 0) return new Uint8Array(0);
+
+  const c1 = new Uint32Array(256);
+  const c2 = new Uint32Array(65536);
+  const c3 = new Uint32Array(TAB_BITS_18);
+  const c4 = new Uint32Array(TAB_BITS_19);
+  const cw = new Uint32Array(TAB_BITS_18);
+  const mtf = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) mtf[i] = i;
+  const hist = new Uint8Array(4);
+  const cands = new Uint8Array(10);
+  const seen = new Uint8Array(256);
+  let wordHash = 0;
+
+  const out = new Uint8Array(origLen);
+  let inPos = 12;
+  let outPos = 0;
+  let pendingZeros = 0;
+
+  while (outPos < origLen) {
+    let rank;
+    if (pendingZeros > 0) {
+      pendingZeros--;
+      rank = 0;
+    } else {
+      const b = payload[inPos++];
+      if (b <= 1) {
+        let run = b + 1;
+        let weight = 2;
+        while (inPos < payload.length && payload[inPos] <= 1) {
+          run += (payload[inPos++] + 1) * weight;
+          weight *= 2;
+        }
+        pendingZeros = run - 1;
+        rank = 0;
+      } else if (b < 255) {
+        rank = b - 1;
+      } else {
+        rank = 254 + payload[inPos++];
+      }
+    }
+
+    seen.fill(0);
+    const k = collectPreds(c1, c2, c3, c4, cw, hist, wordHash, cands, seen);
+    let actual = 0;
+    if (rank < k) {
+      actual = cands[rank];
+    } else {
+      let r = k;
+      for (let m = 0; m < 256; m++) {
+        const sym = mtf[m];
+        if (!seen[sym]) {
+          if (r === rank) {
+            actual = sym;
+            break;
+          }
+          r++;
+        }
+      }
+    }
+    out[outPos++] = actual;
+
+    const i1 = hist[0];
+    const i2 = (hist[1] << 8) | hist[0];
+    const i3 = hashBytes(hist, 3, 0) & (TAB_BITS_18 - 1);
+    const i4 = hashBytes(hist, 4, 0) & (TAB_BITS_19 - 1);
+    const iw = hash32(wordHash, 0) & (TAB_BITS_18 - 1);
+    slotUpdate(c1, i1, actual);
+    slotUpdate(c2, i2, actual);
+    slotUpdate(c3, i3, actual);
+    slotUpdate(c4, i4, actual);
+    slotUpdate(cw, iw, actual);
+
+    let idx = 0;
+    while (mtf[idx] !== actual) idx++;
+    if (idx > 0) {
+      for (let j = idx; j > 0; j--) mtf[j] = mtf[j - 1];
+      mtf[0] = actual;
+    }
+    hist[3] = hist[2];
+    hist[2] = hist[1];
+    hist[1] = hist[0];
+    hist[0] = actual;
+    wordHash = isWordByte(actual)
+      ? (Math.imul(wordHash, 1315423911) + actual) >>> 0
+      : 0;
+  }
+  return out;
+}
+
+export async function invertTransform(tid, payload) {
   if (tid === TRANSFORM_RAW) return payload;
   if (tid === TRANSFORM_DELTA) return deltaInverse(payload);
   if (tid === TRANSFORM_BWT) return bwtMtfInverse(payload);
   if (tid === TRANSFORM_COLUMNAR) return columnarInverse(payload);
   if (tid === TRANSFORM_BCJ) return bcjInverse(payload);
   if (tid === TRANSFORM_PRED2) return pred2Inverse(payload);
+  if (tid === TRANSFORM_MIDOUT) return midoutInverse(payload);
+  if (tid === TRANSFORM_PRANK) {
+    if (_externalBackends?.prankInverse)
+      return _externalBackends.prankInverse(payload);
+    return prankInverse(payload);
+  }
   throw new Error(`Unsupported transform ID in client engine: ${tid}`);
 }
 
@@ -1378,6 +1830,21 @@ export async function compressBytesBH01(
 
     const deltaCand = bestDeltaCandidate(ch);
     const pred2Cand = pred2Forward(ch);
+    const midoutCand = midoutForward(ch);
+    let prankCand = null;
+    if (
+      ch.length >= 64 &&
+      (mode === "balanced" || mode === "singularity" || mode === "predict") &&
+      (ent <= 7.93 ||
+        deltaCand !== null ||
+        pred2Cand !== null ||
+        midoutCand !== null)
+    ) {
+      prankCand = _externalBackends?.prankForward
+        ? await _externalBackends.prankForward(ch)
+        : prankForward(ch);
+    }
+
     let best = {
       origLen,
       transformedLen: origLen,
@@ -1387,9 +1854,16 @@ export async function compressBytesBH01(
     };
 
     const candidates = new Map([[TRANSFORM_RAW, ch]]);
-    if (ent <= 7.93 || deltaCand !== null || pred2Cand !== null) {
+    if (
+      ent <= 7.93 ||
+      deltaCand !== null ||
+      pred2Cand !== null ||
+      midoutCand !== null
+    ) {
       if (deltaCand !== null) candidates.set(TRANSFORM_DELTA, deltaCand);
       if (pred2Cand !== null) candidates.set(TRANSFORM_PRED2, pred2Cand);
+      if (midoutCand !== null) candidates.set(TRANSFORM_MIDOUT, midoutCand);
+      if (prankCand !== null) candidates.set(TRANSFORM_PRANK, prankCand);
       const colm = columnarForward(ch);
       if (colm !== null) candidates.set(TRANSFORM_COLUMNAR, colm);
       if (mode === "singularity" || mode === "cmix") {
@@ -1407,12 +1881,32 @@ export async function compressBytesBH01(
     }
 
     const pairs = [];
-    if (ent > 7.93 && deltaCand === null && pred2Cand === null) {
+    if (
+      ent > 7.93 &&
+      deltaCand === null &&
+      pred2Cand === null &&
+      midoutCand === null
+    ) {
       pairs.push([TRANSFORM_RAW, CODEC_ZLIB]);
     } else if (mode === "fast") {
       for (const tid of candidates.keys()) pairs.push([tid, CODEC_ZLIB]);
     } else if (mode === "cmix") {
       for (const tid of candidates.keys()) pairs.push([tid, CODEC_CMIX]);
+    } else if (mode === "predict") {
+      for (const tid of candidates.keys()) {
+        if (
+          tid === TRANSFORM_PRANK ||
+          tid === TRANSFORM_PRED2 ||
+          tid === TRANSFORM_MIDOUT ||
+          tid === TRANSFORM_COLUMNAR ||
+          tid === TRANSFORM_RAW
+        ) {
+          pairs.push([tid, CODEC_ZLIB]);
+          if (candidates.get(tid).length <= 262144) {
+            pairs.push([tid, CODEC_CMIX]);
+          }
+        }
+      }
     } else {
       for (const tid of candidates.keys()) {
         pairs.push([tid, CODEC_ZLIB]);
@@ -1464,6 +1958,23 @@ export async function compressBytesBH01(
     }
   }
 
+  // Compute aggregate PRANK predictive accuracy if PRANK was evaluated
+  let totalPredBytes = 0;
+  let totalTop1 = 0;
+  let totalTop3 = 0;
+  for (const ch of plan.uniqueChunks) {
+    if (ch.length >= 64) {
+      const sample = ch.subarray(0, Math.min(ch.length, 32768));
+      const pEnc = _externalBackends?.prankForward
+        ? await _externalBackends.prankForward(sample)
+        : prankForward(sample);
+      const dv = new DataView(pEnc.buffer, pEnc.byteOffset, 12);
+      totalPredBytes += dv.getUint32(0, true);
+      totalTop1 += dv.getUint32(4, true);
+      totalTop3 += dv.getUint32(8, true);
+    }
+  }
+
   const outParts = [
     MAGIC,
     new Uint8Array([0]),
@@ -1503,6 +2014,11 @@ export async function compressBytesBH01(
           ? ((data.length - archive.length) / data.length) * 100
           : 0,
       entropy: globalEntropy,
+      bpb: data.length > 0 ? (archive.length * 8) / data.length : 0,
+      top1HitPct:
+        totalPredBytes > 0 ? (totalTop1 / totalPredBytes) * 100 : null,
+      top3HitPct:
+        totalPredBytes > 0 ? (totalTop3 / totalPredBytes) * 100 : null,
       uniqueChunks: encodedChunks.length,
       totalChunks: plan.chunkIndices.length,
       dedupSavedBytes: plan.dedupSavedBytes,
@@ -1617,7 +2133,7 @@ export async function decompressBytesBH01(blob) {
       ch.payload,
       ch.transformedLen,
     );
-    decodedUnique.push(invertTransform(ch.transformId, trans));
+    decodedUnique.push(await invertTransform(ch.transformId, trans));
   }
   const out = new Uint8Array(parsed.origLen);
   let pos = 0;
