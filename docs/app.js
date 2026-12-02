@@ -1,4 +1,4 @@
-import { zlibCompress } from "./engine.js";
+import { shannonEntropy, zlibCompress } from "./engine.js";
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -42,7 +42,7 @@ worker.onmessage = (e) => {
       } else if (msg.method === "zlibDecompress") {
         b64Out = androidBridge.nativeZlibDecompress(b64In);
       } else {
-        throw new Error(`Unknown native bridge method: ${msg.method}`);
+        throw new Error(`Неизвестный метод native-моста: ${msg.method}`);
       }
       const outU8 = base64ToU8(b64Out);
       worker.postMessage(
@@ -87,18 +87,25 @@ function callWorker(action, payload, transfer = [], onProgress = null) {
   });
 }
 
-// State
+// Состояние
 let currentBytes = null;
 let currentFilename = "payload.bin";
+let currentFileType = "";
 let currentMode = "balanced";
 let lastArchive = null;
 let serverOnline = false;
 let unpackArchiveBytes = null;
 
-// Elements
+// Элементы
 const fileInput = document.getElementById("fileInput");
 const dropzone = document.getElementById("dropzone");
 const inputMeta = document.getElementById("inputMeta");
+const fileHintBox = document.getElementById("fileHintBox");
+const photoCard = document.getElementById("photoCard");
+const photoQuality = document.getElementById("photoQuality");
+const photoQualityVal = document.getElementById("photoQualityVal");
+const compressPhotoBtn = document.getElementById("compressPhotoBtn");
+const photoStatus = document.getElementById("photoStatus");
 const pasteInput = document.getElementById("pasteInput");
 const loadPasteBtn = document.getElementById("loadPasteBtn");
 const compressBtn = document.getElementById("compressBtn");
@@ -106,21 +113,22 @@ const progressWrap = document.getElementById("progressWrap");
 const progressFill = document.getElementById("progressFill");
 const progressText = document.getElementById("progressText");
 const resultCard = document.getElementById("resultCard");
+const resultExplain = document.getElementById("resultExplain");
 const useServerBoost = document.getElementById("useServerBoost");
 const boostWrap = document.getElementById("boostWrap");
 const serverPill = document.getElementById("serverPill");
 const serverLabel = document.getElementById("serverLabel");
 const engineStatus = document.getElementById("engineStatus");
 
-// Detect optional Android native C99 kernel or bh serve backend
+// Определение движка: нативное ARM64 C99 ядро в APK или сервер
 if (androidNativeActive) {
   serverPill.classList.add("online");
   serverLabel.textContent = "Android ARM64 C99";
-  engineStatus.textContent = "Native C99 NDK Kernel Active";
+  engineStatus.textContent = "Нативное C99 NDK-ядро активно";
 } else if (androidBridge) {
   serverPill.classList.add("online");
   serverLabel.textContent = "Android APK";
-  engineStatus.textContent = "Offline Android APK Engine";
+  engineStatus.textContent = "Автономный движок Android";
 } else {
   fetch("./api/health")
     .then((r) => (r.ok ? r.json() : null))
@@ -129,9 +137,9 @@ if (androidNativeActive) {
         serverOnline = true;
         serverPill.classList.add("online");
         serverLabel.textContent = info.c_kernel
-          ? "Server C99+LZMA2"
-          : "Server LZMA2";
-        engineStatus.textContent = "Hybrid Mobile + Server Engine Online";
+          ? "Сервер C99+LZMA2"
+          : "Сервер LZMA2";
+        engineStatus.textContent = "Гибридный режим: телефон + сервер";
         boostWrap.hidden = false;
         useServerBoost.checked = true;
       }
@@ -140,20 +148,76 @@ if (androidNativeActive) {
 }
 
 function fmtBytes(n) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1048576).toFixed(2)} MB`;
+  if (n < 1024) return `${n} Б`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} КБ`;
+  return `${(n / 1048576).toFixed(2)} МБ`;
 }
 
-function setPayload(bytes, name) {
+const ALREADY_COMPRESSED_EXTS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "heic",
+  "heif",
+  "gif",
+  "mp4",
+  "mov",
+  "mkv",
+  "avi",
+  "webm",
+  "mp3",
+  "aac",
+  "m4a",
+  "ogg",
+  "opus",
+  "flac",
+  "zip",
+  "rar",
+  "7z",
+  "gz",
+  "xz",
+  "bz2",
+  "zst",
+  "apk",
+  "pdf",
+  "docx",
+  "xlsx",
+]);
+
+const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "gif"]);
+
+function isImageFile(name, mime) {
+  if (mime && mime.startsWith("image/")) return true;
+  const ext = name.split(".").pop()?.toLowerCase() || "";
+  return IMAGE_EXTS.has(ext);
+}
+
+function setPayload(bytes, name, mime = "") {
   currentBytes = bytes;
   currentFilename = name;
+  currentFileType = mime;
   inputMeta.textContent = `${name} • ${fmtBytes(bytes.length)}`;
   compressBtn.disabled = false;
   resultCard.hidden = true;
+  photoStatus.textContent = "";
+
+  const ext = name.split(".").pop()?.toLowerCase() || "";
+  const ent = shannonEntropy(bytes.subarray(0, Math.min(bytes.length, 32768)));
+
+  if (ALREADY_COMPRESSED_EXTS.has(ext) || ent > 7.9) {
+    fileHintBox.hidden = false;
+    fileHintBox.innerHTML =
+      `<strong>Файл уже предварительно сжат</strong> (энтропия <code>${ent.toFixed(2)} / 8.00 бит/Б</code>). ` +
+      `Форматы <code>.${ext || "bin"}</code> (фото, видео, PDF, архивы) уже упакованы внутри, поэтому сжатие <strong>без потерь</strong> оставит почти тот же вес (защита <code>STORE</code>).`;
+  } else {
+    fileHintBox.hidden = true;
+  }
+
+  photoCard.hidden = !isImageFile(name, mime);
 }
 
-// Presets
+// Встроенные пресеты для демонстрации
 function makePreset(kind) {
   if (kind === "ndjson") {
     const lines = [];
@@ -214,14 +278,14 @@ document.querySelectorAll(".chip[data-preset]").forEach((btn) => {
 loadPasteBtn.addEventListener("click", () => {
   const txt = pasteInput.value;
   if (!txt) return;
-  setPayload(new TextEncoder().encode(txt), "pasted.txt");
+  setPayload(new TextEncoder().encode(txt), "pasted.txt", "text/plain");
 });
 
 fileInput.addEventListener("change", async () => {
   const f = fileInput.files?.[0];
   if (!f) return;
   const buf = await f.arrayBuffer();
-  setPayload(new Uint8Array(buf), f.name);
+  setPayload(new Uint8Array(buf), f.name, f.type || "");
 });
 
 dropzone.addEventListener("dragover", (e) => {
@@ -236,7 +300,60 @@ dropzone.addEventListener("drop", async (e) => {
   dropzone.classList.remove("dragover");
   const f = e.dataTransfer.files?.[0];
   if (!f) return;
-  setPayload(new Uint8Array(await f.arrayBuffer()), f.name);
+  setPayload(new Uint8Array(await f.arrayBuffer()), f.name, f.type || "");
+});
+
+// Сжатие изображений в WebP (Lossy с выбором качества)
+photoQuality.addEventListener("input", () => {
+  photoQualityVal.textContent = `${photoQuality.value}%`;
+});
+
+compressPhotoBtn.addEventListener("click", async () => {
+  if (!currentBytes) return;
+  compressPhotoBtn.disabled = true;
+  photoStatus.textContent = "Перекодирую изображение в WebP...";
+  try {
+    const blob = new Blob([currentBytes], {
+      type: currentFileType || "image/jpeg",
+    });
+    const imgUrl = URL.createObjectURL(blob);
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(new Error("Не удалось декодировать изображение"));
+      el.src = imgUrl;
+    });
+    URL.revokeObjectURL(imgUrl);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+
+    const q = Number(photoQuality.value) / 100;
+    let outBlob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, "image/webp", q),
+    );
+    let outExt = "webp";
+    if (!outBlob || outBlob.type !== "image/webp") {
+      outBlob = await new Promise((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", q),
+      );
+      outExt = "jpg";
+    }
+    const outBytes = new Uint8Array(await outBlob.arrayBuffer());
+    const baseName = currentFilename.replace(/\.[^.]+$/, "");
+    const outName = `${baseName}_opt.${outExt}`;
+    const ratio = currentBytes.length / outBytes.length;
+    photoStatus.textContent = `Готово: ${fmtBytes(currentBytes.length)} → ${fmtBytes(outBytes.length)} (${ratio.toFixed(2)}× меньше)! Сохраняю...`;
+    triggerDownload(outBytes, outName);
+  } catch (err) {
+    photoStatus.textContent = `Ошибка: ${err.message}`;
+  } finally {
+    compressPhotoBtn.disabled = false;
+  }
 });
 
 document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -281,50 +398,63 @@ function drawSpectrum(rawBytes, ratio) {
   }
   ctx.fillStyle = "#8b95b0";
   ctx.font = "11px ui-monospace, monospace";
-  ctx.fillText(
-    `0x00..0xFF byte density | Achieved ${ratio.toFixed(2)}x`,
-    6,
-    13,
-  );
+  ctx.fillText(`Плотность байт 0x00..0xFF | Итог: ${ratio.toFixed(2)}×`, 6, 13);
 }
 
 function renderResults(stats, archiveBytes, verifiedLabel) {
   lastArchive = archiveBytes;
   resultCard.hidden = false;
   document.getElementById("kpiRatio").textContent =
-    `${stats.ratio.toFixed(2)}x`;
+    `${stats.ratio.toFixed(2)}×`;
   document.getElementById("kpiSaved").textContent =
     `${stats.savedPct.toFixed(1)}%`;
   document.getElementById("kpiOut").textContent = fmtBytes(
     stats.compressedBytes,
   );
   document.getElementById("kpiEntropy").textContent =
-    `${stats.entropy.toFixed(2)} b/B`;
+    `${stats.entropy.toFixed(2)} б/Б`;
   document.getElementById("kpiDedup").textContent = fmtBytes(
     stats.dedupSavedBytes,
   );
   document.getElementById("kpiSpeed").textContent =
-    `${stats.throughputMBs.toFixed(2)} MB/s`;
+    `${stats.throughputMBs.toFixed(2)} МБ/с`;
   document.getElementById("shaBox").textContent = `SHA-256: ${stats.sha256Hex}`;
   document.getElementById("verifyTag").textContent = verifiedLabel;
+
+  const pipesObj = stats.pipelines || {};
+  const winPipe = Object.keys(pipesObj).join(", ") || "STORE";
+  resultExplain.hidden = false;
+  if (stats.ratio <= 1.02 || winPipe === "STORE") {
+    resultExplain.className = "explain-banner";
+    resultExplain.innerHTML =
+      `<strong>Почему вес не изменился (${stats.ratio.toFixed(2)}×):</strong><br/>` +
+      `Энтропия входных данных <code>${stats.entropy.toFixed(2)} бит/Б</code> (почти максимум 8.00). ` +
+      `Этот файл уже сжат внутри (фото/видео/архив/PDF) либо содержит случайный шум. Без потери данных ужать его сильнее математически нельзя, поэтому сработал <code>STORE</code> — файл сохранён как есть без раздувания.`;
+  } else {
+    resultExplain.className = "explain-banner good";
+    resultExplain.innerHTML =
+      `<strong>Сработала связка <code>${winPipe}</code>:</strong><br/>` +
+      `Размер уменьшился с <strong>${fmtBytes(stats.originalBytes || currentBytes.length)}</strong> до <strong>${fmtBytes(stats.compressedBytes)}</strong> (` +
+      `экономия <strong>${stats.savedPct.toFixed(1)}%</strong>) со 100% побитовым восстановлением.`;
+  }
 
   const raceList = document.getElementById("raceList");
   raceList.innerHTML = "";
   const firstRace = stats.raceLogs?.[0]?.candidates || [];
   if (firstRace.length === 0) {
-    const pipes = Object.entries(stats.pipelines || {})
+    const pipes = Object.entries(pipesObj)
       .map(([k, v]) => `${k} (${v})`)
       .join(", ");
     const row = document.createElement("div");
     row.className = "race-row winner";
-    row.innerHTML = `<span class="mono">${pipes || "STORE"}</span><span class="mono">${fmtBytes(stats.compressedBytes)}</span><span class="mono muted">${stats.elapsedMs.toFixed(0)} ms</span>`;
+    row.innerHTML = `<span class="mono">${pipes || "STORE"}</span><span class="mono">${fmtBytes(stats.compressedBytes)}</span><span class="mono muted">${stats.elapsedMs.toFixed(0)} мс</span>`;
     raceList.appendChild(row);
   } else {
     const winName = stats.raceLogs[0].winner;
     firstRace.slice(0, 6).forEach((cand) => {
       const row = document.createElement("div");
       row.className = `race-row ${cand.pipeline === winName ? "winner" : ""}`;
-      row.innerHTML = `<span class="mono">${cand.pipeline}</span><span class="mono">${fmtBytes(cand.bytes)}</span><span class="mono muted">${cand.ms.toFixed(1)} ms</span>`;
+      row.innerHTML = `<span class="mono">${cand.pipeline}</span><span class="mono">${fmtBytes(cand.bytes)}</span><span class="mono muted">${cand.ms.toFixed(1)} мс</span>`;
       raceList.appendChild(row);
     });
   }
@@ -337,7 +467,7 @@ compressBtn.addEventListener("click", async () => {
   compressBtn.disabled = true;
   progressWrap.hidden = false;
   progressFill.style.width = "10%";
-  progressText.textContent = "Chunking & running strategy race...";
+  progressText.textContent = "Разбиваю на блоки и запускаю гонку алгоритмов...";
 
   try {
     if (serverOnline && useServerBoost.checked) {
@@ -355,25 +485,28 @@ compressBtn.addEventListener("click", async () => {
       const dt = performance.now() - t0;
       const meta = JSON.parse(resp.headers.get("X-BlackHole-Stats") || "{}");
       progressFill.style.width = "100%";
-      progressText.textContent = "Server C99+LZMA2 complete";
+      progressText.textContent = "Готово (Сервер C99+LZMA2)";
       renderResults(
         {
+          originalBytes: currentBytes.length,
           ratio: meta.ratio || currentBytes.length / archiveBuf.length,
           savedPct:
             meta.space_saved_pct ||
             ((currentBytes.length - archiveBuf.length) / currentBytes.length) *
               100,
           compressedBytes: archiveBuf.length,
-          entropy: 0,
+          entropy: shannonEntropy(
+            currentBytes.subarray(0, Math.min(currentBytes.length, 32768)),
+          ),
           dedupSavedBytes: meta.dedup_saved_bytes || 0,
           throughputMBs: currentBytes.length / 1048576 / (dt / 1000),
-          sha256Hex: meta.sha256_hex || "server-verified",
+          sha256Hex: meta.sha256_hex || "проверено-сервером",
           pipelines: meta.pipelines || {},
           elapsedMs: dt,
           raceLogs: [],
         },
         archiveBuf,
-        "Server Boost",
+        "Сервер C99",
       );
     } else {
       const copy = currentBytes.slice();
@@ -383,14 +516,18 @@ compressBtn.addEventListener("click", async () => {
         [copy.buffer],
         (p, stage) => {
           progressFill.style.width = `${Math.round(p * 100)}%`;
-          progressText.textContent = `Chunk ${Math.round(p * 100)}% • Winner: ${stage}`;
+          progressText.textContent = `Блок ${Math.round(p * 100)}% • Победил: ${stage}`;
         },
       );
-      renderResults(res.stats, new Uint8Array(res.archive), "Phone Local");
-      progressText.textContent = `Done in ${res.stats.elapsedMs.toFixed(0)} ms`;
+      renderResults(
+        res.stats,
+        new Uint8Array(res.archive),
+        androidNativeActive ? "ARM64 C99" : "Локально",
+      );
+      progressText.textContent = `Готово за ${res.stats.elapsedMs.toFixed(0)} мс`;
     }
   } catch (err) {
-    progressText.textContent = `Error: ${err.message}`;
+    progressText.textContent = `Ошибка: ${err.message}`;
   } finally {
     compressBtn.disabled = false;
   }
@@ -418,7 +555,7 @@ document.getElementById("downloadBtn").addEventListener("click", () => {
 document.getElementById("verifyBtn").addEventListener("click", async () => {
   if (!lastArchive || !currentBytes) return;
   const tag = document.getElementById("verifyTag");
-  tag.textContent = "Verifying...";
+  tag.textContent = "Проверяю...";
   try {
     let restored;
     if (serverOnline && useServerBoost.checked) {
@@ -445,13 +582,13 @@ document.getElementById("verifyBtn").addEventListener("click", async () => {
         }
       }
     }
-    tag.textContent = exact ? "BIT-EXACT OK" : "MISMATCH";
+    tag.textContent = exact ? "100% ТОЧНО (OK)" : "РАСХОЖДЕНИЕ";
   } catch (err) {
-    tag.textContent = `ERR: ${err.message}`;
+    tag.textContent = `ОШИБКА: ${err.message}`;
   }
 });
 
-// Unpack tab
+// Вкладка распаковки
 document.getElementById("unpackInput").addEventListener("change", async (e) => {
   const f = e.target.files?.[0];
   if (!f) return;
@@ -474,40 +611,40 @@ document.getElementById("unpackInput").addEventListener("change", async (e) => {
       info.dedupSavedBytes,
     );
     document.getElementById("uPipes").textContent =
-      `Pipelines: ${Object.entries(info.pipelines)
+      `Пайплайны: ${Object.entries(info.pipelines)
         .map(([k, v]) => `${k}(${v})`)
         .join(", ")}`;
     document.getElementById("uSha").textContent = `SHA-256: ${info.sha256Hex}`;
     document.getElementById("unpackStatus").textContent = "";
   } catch (err) {
     document.getElementById("unpackStatus").textContent =
-      `Error: ${err.message}`;
+      `Ошибка: ${err.message}`;
   }
 });
 
 document.getElementById("extractBtn").addEventListener("click", async () => {
   if (!unpackArchiveBytes) return;
   const st = document.getElementById("unpackStatus");
-  st.textContent = "Decompressing & verifying SHA-256...";
+  st.textContent = "Распаковываю и проверяю SHA-256...";
   try {
     const copy = unpackArchiveBytes.slice();
     const res = await callWorker("decompress", { archive: copy.buffer }, [
       copy.buffer,
     ]);
     const outBytes = new Uint8Array(res.data);
-    st.textContent = `Verified SHA-256 (${res.sha256Hex.slice(0, 16)}...) • ${fmtBytes(outBytes.length)}`;
+    st.textContent = `SHA-256 подтверждён (${res.sha256Hex.slice(0, 16)}...) • ${fmtBytes(outBytes.length)}`;
     triggerDownload(outBytes, res.filename);
   } catch (err) {
-    st.textContent = `Error: ${err.message}`;
+    st.textContent = `Ошибка: ${err.message}`;
   }
 });
 
-// Phone Bench tab
+// Вкладка теста
 document.getElementById("runBenchBtn").addEventListener("click", async () => {
   const btn = document.getElementById("runBenchBtn");
   const out = document.getElementById("benchOut");
   btn.disabled = true;
-  out.textContent = "Running on your phone CPU...\n";
+  out.textContent = "Запускаю тест на процессоре телефона...\n";
   try {
     const cases = ["ndjson", "csv", "wave", "noise"];
     for (const kind of cases) {
@@ -526,17 +663,17 @@ document.getElementById("runBenchBtn").addEventListener("click", async () => {
       const win = Object.keys(st.pipelines).join("+");
       out.textContent +=
         `\n[${name}] ${fmtBytes(data.length)}\n` +
-        `  Browser Deflate : ${fmtBytes(gz.length).padStart(9)} (${(data.length / gz.length).toFixed(2)}x) ${(tG1 - tG0).toFixed(0)} ms\n` +
-        `  BlackHole Sing. : ${fmtBytes(st.compressedBytes).padStart(9)} (${st.ratio.toFixed(2)}x) ${st.elapsedMs.toFixed(0)} ms [${win}]\n`;
+        `  Обычный Deflate : ${fmtBytes(gz.length).padStart(9)} (${(data.length / gz.length).toFixed(2)}×) ${(tG1 - tG0).toFixed(0)} мс\n` +
+        `  BlackHole       : ${fmtBytes(st.compressedBytes).padStart(9)} (${st.ratio.toFixed(2)}×) ${st.elapsedMs.toFixed(0)} мс [${win}]\n`;
     }
   } catch (err) {
-    out.textContent += `\nError: ${err.message}`;
+    out.textContent += `\nОшибка: ${err.message}`;
   } finally {
     btn.disabled = false;
   }
 });
 
-// Bottom nav
+// Нижняя навигация
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;

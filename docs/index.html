@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -12,7 +12,7 @@
       name="apple-mobile-web-app-status-bar-style"
       content="black-translucent"
     />
-    <title>BlackHole — Quant Compression Lab</title>
+    <title>BlackHole — Умное сжатие</title>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
@@ -28,88 +28,123 @@
               BLACKHOLE <span class="badge">BH01</span>
             </div>
             <div class="brand-sub" id="engineStatus">
-              Local WebWorker Kernel Ready
+              Локальный движок готов
             </div>
           </div>
         </div>
         <div
           class="server-pill"
           id="serverPill"
-          title="Optional C99 + LZMA2 Server Boost"
+          title="Активный вычислительный движок"
         >
           <span class="dot"></span>
-          <span id="serverLabel">Phone CPU</span>
+          <span id="serverLabel">CPU телефона</span>
         </div>
       </header>
 
       <main class="content">
-        <!-- COMPRESS TAB -->
+        <!-- ВКЛАДКА СЖАТИЯ -->
         <section class="tab-panel active" id="tab-compress">
           <div class="card">
             <div class="card-head">
-              <h2>1. Input Payload</h2>
-              <span class="mono muted" id="inputMeta">No file loaded</span>
+              <h2>1. Выбор файла</h2>
+              <span class="mono muted" id="inputMeta">Файл не выбран</span>
             </div>
 
             <label class="dropzone" id="dropzone">
               <input type="file" id="fileInput" hidden />
-              <div class="drop-title">Tap to pick a file from phone</div>
+              <div class="drop-title">Нажми, чтобы выбрать файл с телефона</div>
               <div class="drop-sub">
-                Logs, JSON, CSV, code, binaries, images — anything
+                Документы, логи, JSON, CSV, код, базы, фото, архивы
               </div>
             </label>
 
-            <div class="preset-label">Or test with instant quant payloads:</div>
+            <div class="explain-hint" id="fileHintBox" hidden></div>
+
+            <div class="preset-label">
+              Или проверь на готовых примерах (чтобы увидеть мощь сжатия):
+            </div>
             <div class="preset-grid">
-              <button class="chip" data-preset="ndjson">NDJSON Logs</button>
-              <button class="chip" data-preset="csv">Telemetry CSV</button>
-              <button class="chip" data-preset="wave">Int32 Signal</button>
-              <button class="chip" data-preset="noise">Random Noise</button>
+              <button class="chip" data-preset="ndjson">Логи NDJSON</button>
+              <button class="chip" data-preset="csv">Таблица CSV</button>
+              <button class="chip" data-preset="wave">Сигнал Int32</button>
+              <button class="chip" data-preset="noise">Случайный шум</button>
             </div>
 
             <details class="paste-box">
-              <summary>Or paste custom text / JSON</summary>
+              <summary>Или вставь свой текст / JSON</summary>
               <textarea
                 id="pasteInput"
                 rows="4"
-                placeholder="Paste text or JSON here..."
+                placeholder="Вставь сюда любой текст, JSON, CSV или код..."
               ></textarea>
               <button class="btn secondary small" id="loadPasteBtn">
-                Load Pasted Text
+                Загрузить текст
               </button>
             </details>
           </div>
 
+          <!-- Спец-блок для фото/картинок (сжатие с оптимизацией качества WebP) -->
+          <div class="card photo-card" id="photoCard" hidden>
+            <div class="card-head">
+              <h2>Сжать фото с оптимизацией (WebP)</h2>
+              <span class="badge">Для галереи</span>
+            </div>
+            <p class="small-p muted">
+              Обычный архив без потерь (`.bh` / `.zip`) не может сильно сжать
+              `.jpg`/`.png`/`.webp`, потому что картинка
+              <strong>уже сжата</strong>. Но можно перекодировать её в
+              современный <strong>WebP</strong> — вес упадёт в 3–15 раз!
+            </p>
+            <div class="slider-row">
+              <span
+                >Качество:
+                <strong class="mono" id="photoQualityVal">75%</strong></span
+              >
+              <input
+                type="range"
+                id="photoQuality"
+                min="30"
+                max="95"
+                value="75"
+              />
+            </div>
+            <button class="btn primary full" id="compressPhotoBtn">
+              Сжать фото в WebP
+            </button>
+            <div class="status-msg mono" id="photoStatus"></div>
+          </div>
+
           <div class="card">
             <div class="card-head">
-              <h2>2. Compression Strategy</h2>
+              <h2>2. Режим сжатия без потерь (.bh)</h2>
               <label class="boost-toggle" id="boostWrap" hidden>
                 <input type="checkbox" id="useServerBoost" />
-                <span>C99 + LZMA2 Boost</span>
+                <span>Сервер C99 + LZMA2</span>
               </label>
             </div>
 
             <div class="mode-grid" id="modeGrid">
               <button class="mode-btn" data-mode="fast">
-                <strong>Fast</strong>
-                <span>ZLIB + COLM/DELT</span>
+                <strong>Быстрый</strong>
+                <span>ZLIB + колонки/дельта</span>
               </button>
               <button class="mode-btn active" data-mode="balanced">
-                <strong>Balanced</strong>
-                <span>Race ZLIB &amp; CMIX</span>
+                <strong>Баланс</strong>
+                <span>Гонка ZLIB и BH-CMIX</span>
               </button>
               <button class="mode-btn" data-mode="singularity">
-                <strong>Singularity</strong>
-                <span>All Transforms + BWT</span>
+                <strong>Чёрная дыра</strong>
+                <span>Все фильтры + BWT + CMIX</span>
               </button>
               <button class="mode-btn" data-mode="cmix">
-                <strong>BH-CMIX</strong>
-                <span>Neural Context Mixer</span>
+                <strong>Нейро-CMIX</strong>
+                <span>Чистый контекст-миксер</span>
               </button>
             </div>
 
             <button class="btn primary full" id="compressBtn" disabled>
-              Collapse Into BlackHole (.bh)
+              Сжать без потерь в .bh
             </button>
 
             <div class="progress-wrap" id="progressWrap" hidden>
@@ -117,54 +152,58 @@
                 <div class="progress-fill" id="progressFill"></div>
               </div>
               <div class="progress-text mono" id="progressText">
-                Initializing...
+                Инициализация...
               </div>
             </div>
           </div>
 
           <div class="card" id="resultCard" hidden>
             <div class="card-head">
-              <h2>3. Singularity Telemetry</h2>
-              <span class="verified-tag mono" id="verifyTag">Pending</span>
+              <h2>3. Результат сжатия</h2>
+              <span class="verified-tag mono" id="verifyTag"
+                >Ожидает проверки</span
+              >
             </div>
+
+            <div class="explain-banner" id="resultExplain" hidden></div>
 
             <div class="kpi-grid">
               <div class="kpi highlight">
-                <div class="kpi-label">Ratio</div>
+                <div class="kpi-label">Сжатие</div>
                 <div class="kpi-val mono" id="kpiRatio">—</div>
               </div>
               <div class="kpi">
-                <div class="kpi-label">Saved</div>
+                <div class="kpi-label">Сэкономлено</div>
                 <div class="kpi-val mono" id="kpiSaved">—</div>
               </div>
               <div class="kpi">
-                <div class="kpi-label">Output Size</div>
+                <div class="kpi-label">Новый вес</div>
                 <div class="kpi-val mono" id="kpiOut">—</div>
               </div>
               <div class="kpi">
-                <div class="kpi-label">Entropy H₀</div>
+                <div class="kpi-label">Энтропия H₀</div>
                 <div class="kpi-val mono" id="kpiEntropy">—</div>
               </div>
               <div class="kpi">
-                <div class="kpi-label">Dedup Saved</div>
+                <div class="kpi-label">Дедупликация</div>
                 <div class="kpi-val mono" id="kpiDedup">—</div>
               </div>
               <div class="kpi">
-                <div class="kpi-label">Speed</div>
+                <div class="kpi-label">Скорость</div>
                 <div class="kpi-val mono" id="kpiSpeed">—</div>
               </div>
             </div>
 
             <div class="canvas-wrap">
               <div class="canvas-title">
-                Byte Frequency &amp; Compression Spectrum
+                Спектр плотности байт (0x00 .. 0xFF)
               </div>
               <canvas id="spectrumCanvas" height="110"></canvas>
             </div>
 
             <div class="race-wrap" id="raceWrap">
               <div class="canvas-title">
-                Strategy Race (Chunk #0 Candidates)
+                Гонка алгоритмов (кто сжал сильнее на блоке #0)
               </div>
               <div class="race-list" id="raceList"></div>
             </div>
@@ -172,84 +211,106 @@
             <div class="hash-box mono" id="shaBox">SHA-256: —</div>
 
             <div class="action-row">
-              <button class="btn primary" id="downloadBtn">Save .bh</button>
+              <button class="btn primary" id="downloadBtn">
+                Сохранить .bh
+              </button>
               <button class="btn secondary" id="verifyBtn">
-                Verify Roundtrip
+                Проверить 1-в-1
               </button>
             </div>
           </div>
         </section>
 
-        <!-- UNPACK TAB -->
+        <!-- ВКЛАДКА РАСПАКОВКИ -->
         <section class="tab-panel" id="tab-unpack">
           <div class="card">
             <div class="card-head">
-              <h2>Unpack &amp; Inspect .bh</h2>
-              <span class="mono muted" id="unpackMeta">BH01 Container</span>
+              <h2>Распаковать и проверить .bh</h2>
+              <span class="mono muted" id="unpackMeta">Контейнер BH01</span>
             </div>
             <label class="dropzone" id="unpackDropzone">
               <input type="file" id="unpackInput" accept=".bh" hidden />
-              <div class="drop-title">Tap to select a .bh archive</div>
+              <div class="drop-title">Нажми, чтобы выбрать файл .bh</div>
               <div class="drop-sub">
-                Verifies SHA-256 and reconstructs original file bit-for-bit
+                Проверит контрольную сумму SHA-256 и восстановит оригинал
+                бит-в-бит
               </div>
             </label>
 
             <div class="inspect-box" id="inspectBox" hidden>
               <div class="kpi-grid">
                 <div class="kpi">
-                  <div class="kpi-label">Original</div>
+                  <div class="kpi-label">Оригинал</div>
                   <div class="kpi-val mono" id="uOrig">—</div>
                 </div>
                 <div class="kpi">
-                  <div class="kpi-label">Archive</div>
+                  <div class="kpi-label">Вес архива</div>
                   <div class="kpi-val mono" id="uComp">—</div>
                 </div>
                 <div class="kpi">
-                  <div class="kpi-label">Chunks</div>
+                  <div class="kpi-label">Блоки</div>
                   <div class="kpi-val mono" id="uChunks">—</div>
                 </div>
                 <div class="kpi">
-                  <div class="kpi-label">Dedup Saved</div>
+                  <div class="kpi-label">Дедупликация</div>
                   <div class="kpi-val mono" id="uDedup">—</div>
                 </div>
               </div>
-              <div class="hash-box mono" id="uPipes">Pipelines: —</div>
+              <div class="hash-box mono" id="uPipes">Пайплайны: —</div>
               <div class="hash-box mono" id="uSha">SHA-256: —</div>
               <button class="btn primary full" id="extractBtn">
-                Decompress &amp; Save File
+                Распаковать и сохранить файл
               </button>
               <div class="status-msg mono" id="unpackStatus"></div>
             </div>
           </div>
         </section>
 
-        <!-- BENCH TAB -->
+        <!-- ВКЛАДКА ТЕСТА И ПОЯСНЕНИЙ -->
         <section class="tab-panel" id="tab-bench">
           <div class="card">
             <div class="card-head">
-              <h2>On-Device Phone Benchmark</h2>
-              <span class="mono muted">Browser vs BlackHole</span>
+              <h2>Тест на CPU телефона</h2>
+              <span class="mono muted">Deflate vs BlackHole</span>
             </div>
             <p class="muted small-p">
-              Runs live in your phone's WebWorker comparing native browser
-              Deflate/Gzip against BlackHole's multi-stage transforms and
-              Context-Mixer.
+              Сравнивает прямо на твоём телефоне обычный алгоритм браузера
+              (Deflate/ZIP) против многоступенчатого движка BlackHole.
             </p>
             <button class="btn primary full" id="runBenchBtn">
-              Run Phone Benchmark Suite
+              Запустить тест скорости и сжатия
             </button>
             <div class="bench-out mono" id="benchOut">
-              Tap above to benchmark your device CPU.
+              Нажми кнопку выше, чтобы прогнать тест на своём устройстве.
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Почему одни файлы жмутся в 60×, а другие 1×?</h2>
+            </div>
+            <p class="small-p muted">
+              • <strong>Жмутся в 5–100× без потерь:</strong> текст, код, логи,
+              JSON, CSV, таблицы, XML/HTML, базы данных, несжатый WAV/BMP.<br />
+              •
+              <strong>Почти не жмутся без потерь (1.00×, режим STORE):</strong>
+              фото (<code>.jpg</code>, <code>.png</code>, <code>.heic</code>,
+              <code>.webp</code>), видео (<code>.mp4</code>), музыка
+              (<code>.mp3</code>, <code>.aac</code>), архивы (<code>.zip</code>,
+              <code>.rar</code>, <code>.7z</code>, <code>.apk</code>) — потому
+              что они <strong>уже сжаты</strong> на уровне формата, и их
+              энтропия близка к максимуму (7.95–8.00 бит/байт). Чтобы уменьшить
+              вес фото, используй встроенный блок
+              <strong>«Сжать фото в WebP»</strong> на первой вкладке.
+            </p>
           </div>
         </section>
       </main>
 
       <nav class="bottom-nav">
-        <button class="nav-item active" data-tab="compress">Compress</button>
-        <button class="nav-item" data-tab="unpack">Unpack .bh</button>
-        <button class="nav-item" data-tab="bench">Phone Bench</button>
+        <button class="nav-item active" data-tab="compress">Сжать</button>
+        <button class="nav-item" data-tab="unpack">Распаковать</button>
+        <button class="nav-item" data-tab="bench">Тест и инфо</button>
       </nav>
     </div>
 

@@ -209,14 +209,14 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     Toast.makeText(
                         this@MainActivity,
-                        "Saved to Downloads/BlackHole/$safeName",
+                        "Сохранено в Downloads/BlackHole/$safeName",
                         Toast.LENGTH_LONG
                     ).show()
                 }
                 "Downloads/BlackHole/$safeName"
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this@MainActivity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Ошибка сохранения: ${e.message}", Toast.LENGTH_LONG).show()
                 }
                 throw e
             }
