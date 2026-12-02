@@ -6,6 +6,7 @@ import hashlib
 import json
 import lzma
 import os
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -168,7 +169,13 @@ def _parse_container(
     manifest_comp = blob[off : off + manifest_len]
     off += manifest_len
     try:
-        manifest_obj = json.loads(lzma.decompress(manifest_comp).decode("utf-8"))
+        if manifest_comp.startswith(b"\xfd7zXZ\x00"):
+            manifest_raw = lzma.decompress(manifest_comp)
+        elif manifest_comp.startswith(b"{"):
+            manifest_raw = manifest_comp
+        else:
+            manifest_raw = zlib.decompress(manifest_comp)
+        manifest_obj = json.loads(manifest_raw.decode("utf-8"))
     except Exception as exc:
         raise CorruptedArchiveError(f"Corrupted archive manifest: {exc}") from exc
 
@@ -277,6 +284,8 @@ def compress_path(src: Path, dst: Path, mode: ModeType = "balanced") -> ArchiveS
     if src.is_file():
         data = src.read_bytes()
         blob, stats = _pack_container(data, {"name": src.name}, is_dir=False, mode=mode)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(blob)
         return stats
 
@@ -317,6 +326,7 @@ def compress_path(src: Path, dst: Path, mode: ModeType = "balanced") -> ArchiveS
         blob, stats = _pack_container(
             bytes(stream), manifest_obj, is_dir=True, mode=mode
         )
+        dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(blob)
         return stats
 
@@ -356,8 +366,13 @@ def decompress_path(src: Path, dst: Path) -> ArchiveStats:
         raise IntegrityCheckError("SHA-256 verification failed: archive corrupted")
 
     if not is_dir:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(raw)
+        if dst.is_dir():
+            target = _safe_join(dst, manifest_obj.get("name", "data.bin"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(raw)
     else:
         dst.mkdir(parents=True, exist_ok=True)
         for d_rel in manifest_obj.get("empty_dirs", []):

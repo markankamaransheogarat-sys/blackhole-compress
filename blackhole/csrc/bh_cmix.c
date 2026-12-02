@@ -336,6 +336,7 @@ int bh_cmix_compress(const uint8_t *in, size_t in_len, uint8_t **out, size_t *ou
     if (!out || !out_len) return -1;
     *out = NULL;
     *out_len = 0;
+    if (in_len > 0x7FFFFFFFu) return -1;
     if (in_len == 0) {
         *out = (uint8_t *)malloc(1);
         if (!*out) return -1;
@@ -503,6 +504,7 @@ int bh_cmix_compress(const uint8_t *in, size_t in_len, uint8_t **out, size_t *ou
 }
 
 int bh_cmix_decompress(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+    if (out_len > 0x7FFFFFFFu) return -1;
     if (out_len == 0) return 0;
     if (!in || !out) return -1;
 

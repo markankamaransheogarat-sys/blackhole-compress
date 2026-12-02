@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#05060a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <title>BlackHole — Quant Compression Lab</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="./icon.svg" alt="" class="brand-icon" />
+          <div>
+            <div class="brand-title">
+              BLACKHOLE <span class="badge">BH01</span>
+            </div>
+            <div class="brand-sub" id="engineStatus">
+              Local WebWorker Kernel Ready
+            </div>
+          </div>
+        </div>
+        <div
+          class="server-pill"
+          id="serverPill"
+          title="Optional C99 + LZMA2 Server Boost"
+        >
+          <span class="dot"></span>
+          <span id="serverLabel">Phone CPU</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- COMPRESS TAB -->
+        <section class="tab-panel active" id="tab-compress">
+          <div class="card">
+            <div class="card-head">
+              <h2>1. Input Payload</h2>
+              <span class="mono muted" id="inputMeta">No file loaded</span>
+            </div>
+
+            <label class="dropzone" id="dropzone">
+              <input type="file" id="fileInput" hidden />
+              <div class="drop-title">Tap to pick a file from phone</div>
+              <div class="drop-sub">
+                Logs, JSON, CSV, code, binaries, images — anything
+              </div>
+            </label>
+
+            <div class="preset-label">Or test with instant quant payloads:</div>
+            <div class="preset-grid">
+              <button class="chip" data-preset="ndjson">NDJSON Logs</button>
+              <button class="chip" data-preset="csv">Telemetry CSV</button>
+              <button class="chip" data-preset="wave">Int32 Signal</button>
+              <button class="chip" data-preset="noise">Random Noise</button>
+            </div>
+
+            <details class="paste-box">
+              <summary>Or paste custom text / JSON</summary>
+              <textarea
+                id="pasteInput"
+                rows="4"
+                placeholder="Paste text or JSON here..."
+              ></textarea>
+              <button class="btn secondary small" id="loadPasteBtn">
+                Load Pasted Text
+              </button>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>2. Compression Strategy</h2>
+              <label class="boost-toggle" id="boostWrap" hidden>
+                <input type="checkbox" id="useServerBoost" />
+                <span>C99 + LZMA2 Boost</span>
+              </label>
+            </div>
+
+            <div class="mode-grid" id="modeGrid">
+              <button class="mode-btn" data-mode="fast">
+                <strong>Fast</strong>
+                <span>ZLIB + COLM/DELT</span>
+              </button>
+              <button class="mode-btn active" data-mode="balanced">
+                <strong>Balanced</strong>
+                <span>Race ZLIB &amp; CMIX</span>
+              </button>
+              <button class="mode-btn" data-mode="singularity">
+                <strong>Singularity</strong>
+                <span>All Transforms + BWT</span>
+              </button>
+              <button class="mode-btn" data-mode="cmix">
+                <strong>BH-CMIX</strong>
+                <span>Neural Context Mixer</span>
+              </button>
+            </div>
+
+            <button class="btn primary full" id="compressBtn" disabled>
+              Collapse Into BlackHole (.bh)
+            </button>
+
+            <div class="progress-wrap" id="progressWrap" hidden>
+              <div class="progress-bar">
+                <div class="progress-fill" id="progressFill"></div>
+              </div>
+              <div class="progress-text mono" id="progressText">
+                Initializing...
+              </div>
+            </div>
+          </div>
+
+          <div class="card" id="resultCard" hidden>
+            <div class="card-head">
+              <h2>3. Singularity Telemetry</h2>
+              <span class="verified-tag mono" id="verifyTag">Pending</span>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi highlight">
+                <div class="kpi-label">Ratio</div>
+                <div class="kpi-val mono" id="kpiRatio">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Saved</div>
+                <div class="kpi-val mono" id="kpiSaved">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Output Size</div>
+                <div class="kpi-val mono" id="kpiOut">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Entropy H₀</div>
+                <div class="kpi-val mono" id="kpiEntropy">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Dedup Saved</div>
+                <div class="kpi-val mono" id="kpiDedup">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Speed</div>
+                <div class="kpi-val mono" id="kpiSpeed">—</div>
+              </div>
+            </div>
+
+            <div class="canvas-wrap">
+              <div class="canvas-title">
+                Byte Frequency &amp; Compression Spectrum
+              </div>
+              <canvas id="spectrumCanvas" height="110"></canvas>
+            </div>
+
+            <div class="race-wrap" id="raceWrap">
+              <div class="canvas-title">
+                Strategy Race (Chunk #0 Candidates)
+              </div>
+              <div class="race-list" id="raceList"></div>
+            </div>
+
+            <div class="hash-box mono" id="shaBox">SHA-256: —</div>
+
+            <div class="action-row">
+              <button class="btn primary" id="downloadBtn">Save .bh</button>
+              <button class="btn secondary" id="verifyBtn">
+                Verify Roundtrip
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- UNPACK TAB -->
+        <section class="tab-panel" id="tab-unpack">
+          <div class="card">
+            <div class="card-head">
+              <h2>Unpack &amp; Inspect .bh</h2>
+              <span class="mono muted" id="unpackMeta">BH01 Container</span>
+            </div>
+            <label class="dropzone" id="unpackDropzone">
+              <input type="file" id="unpackInput" accept=".bh" hidden />
+              <div class="drop-title">Tap to select a .bh archive</div>
+              <div class="drop-sub">
+                Verifies SHA-256 and reconstructs original file bit-for-bit
+              </div>
+            </label>
+
+            <div class="inspect-box" id="inspectBox" hidden>
+              <div class="kpi-grid">
+                <div class="kpi">
+                  <div class="kpi-label">Original</div>
+                  <div class="kpi-val mono" id="uOrig">—</div>
+                </div>
+                <div class="kpi">
+                  <div class="kpi-label">Archive</div>
+                  <div class="kpi-val mono" id="uComp">—</div>
+                </div>
+                <div class="kpi">
+                  <div class="kpi-label">Chunks</div>
+                  <div class="kpi-val mono" id="uChunks">—</div>
+                </div>
+                <div class="kpi">
+                  <div class="kpi-label">Dedup Saved</div>
+                  <div class="kpi-val mono" id="uDedup">—</div>
+                </div>
+              </div>
+              <div class="hash-box mono" id="uPipes">Pipelines: —</div>
+              <div class="hash-box mono" id="uSha">SHA-256: —</div>
+              <button class="btn primary full" id="extractBtn">
+                Decompress &amp; Save File
+              </button>
+              <div class="status-msg mono" id="unpackStatus"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- BENCH TAB -->
+        <section class="tab-panel" id="tab-bench">
+          <div class="card">
+            <div class="card-head">
+              <h2>On-Device Phone Benchmark</h2>
+              <span class="mono muted">Browser vs BlackHole</span>
+            </div>
+            <p class="muted small-p">
+              Runs live in your phone's WebWorker comparing native browser
+              Deflate/Gzip against BlackHole's multi-stage transforms and
+              Context-Mixer.
+            </p>
+            <button class="btn primary full" id="runBenchBtn">
+              Run Phone Benchmark Suite
+            </button>
+            <div class="bench-out mono" id="benchOut">
+              Tap above to benchmark your device CPU.
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <nav class="bottom-nav">
+        <button class="nav-item active" data-tab="compress">Compress</button>
+        <button class="nav-item" data-tab="unpack">Unpack .bh</button>
+        <button class="nav-item" data-tab="bench">Phone Bench</button>
+      </nav>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,482 @@
+import { zlibCompress } from "./engine.js";
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+const worker = new Worker("./worker.js", { type: "module" });
+let reqCounter = 0;
+const pending = new Map();
+
+worker.onmessage = (e) => {
+  const msg = e.data;
+  const entry = pending.get(msg.id);
+  if (!entry) return;
+  if (msg.type === "progress") {
+    entry.onProgress?.(msg.progress, msg.stage);
+  } else if (msg.type === "done") {
+    pending.delete(msg.id);
+    entry.resolve(msg.result);
+  } else if (msg.type === "error") {
+    pending.delete(msg.id);
+    entry.reject(new Error(msg.error));
+  }
+};
+
+function callWorker(action, payload, transfer = [], onProgress = null) {
+  return new Promise((resolve, reject) => {
+    const id = ++reqCounter;
+    pending.set(id, { resolve, reject, onProgress });
+    worker.postMessage({ id, action, payload }, transfer);
+  });
+}
+
+// State
+let currentBytes = null;
+let currentFilename = "payload.bin";
+let currentMode = "balanced";
+let lastArchive = null;
+let serverOnline = false;
+let unpackArchiveBytes = null;
+
+// Elements
+const fileInput = document.getElementById("fileInput");
+const dropzone = document.getElementById("dropzone");
+const inputMeta = document.getElementById("inputMeta");
+const pasteInput = document.getElementById("pasteInput");
+const loadPasteBtn = document.getElementById("loadPasteBtn");
+const compressBtn = document.getElementById("compressBtn");
+const progressWrap = document.getElementById("progressWrap");
+const progressFill = document.getElementById("progressFill");
+const progressText = document.getElementById("progressText");
+const resultCard = document.getElementById("resultCard");
+const useServerBoost = document.getElementById("useServerBoost");
+const boostWrap = document.getElementById("boostWrap");
+const serverPill = document.getElementById("serverPill");
+const serverLabel = document.getElementById("serverLabel");
+const engineStatus = document.getElementById("engineStatus");
+
+// Detect optional bh serve backend
+fetch("./api/health")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((info) => {
+    if (info?.ok) {
+      serverOnline = true;
+      serverPill.classList.add("online");
+      serverLabel.textContent = info.c_kernel
+        ? "Server C99+LZMA2"
+        : "Server LZMA2";
+      engineStatus.textContent = "Hybrid Mobile + Server Engine Online";
+      boostWrap.hidden = false;
+      useServerBoost.checked = true;
+    }
+  })
+  .catch(() => {});
+
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(2)} MB`;
+}
+
+function setPayload(bytes, name) {
+  currentBytes = bytes;
+  currentFilename = name;
+  inputMeta.textContent = `${name} • ${fmtBytes(bytes.length)}`;
+  compressBtn.disabled = false;
+  resultCard.hidden = true;
+}
+
+// Presets
+function makePreset(kind) {
+  if (kind === "ndjson") {
+    const lines = [];
+    const services = [
+      "auth-edge",
+      "quant-router",
+      "ingest-worker",
+      "risk-core",
+    ];
+    for (let i = 0; i < 600; i++) {
+      lines.push(
+        JSON.stringify({
+          ts: `2026-12-02T00:${String((i >> 6) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.${String((i * 137) % 1000).padStart(3, "0")}Z`,
+          svc: services[i & 3],
+          lvl: i % 9 === 0 ? "WARN" : "INFO",
+          status: i % 11 === 0 ? 502 : 200,
+          ms: +(3.5 + (i % 41) * 0.25).toFixed(2),
+          trace: `tr-${100000 + (i >> 2)}`,
+        }),
+      );
+    }
+    return [new TextEncoder().encode(lines.join("\n") + "\n"), "logs.ndjson"];
+  }
+  if (kind === "csv") {
+    const rows = ["ts_ms,node,temp_c,humidity,pressure,battery_mv,state"];
+    for (let i = 0; i < 1200; i++) {
+      rows.push(
+        `${1796160000000 + i * 250},node-${i % 12},${(22 + Math.sin(i * 0.05) * 3).toFixed(2)},${(45 + Math.cos(i * 0.03) * 4).toFixed(2)},${(1013 + Math.sin(i * 0.01)).toFixed(2)},${4200 - (i >> 4)},OK`,
+      );
+    }
+    return [new TextEncoder().encode(rows.join("\n") + "\n"), "telemetry.csv"];
+  }
+  if (kind === "wave") {
+    const buf = new ArrayBuffer(20000 * 4);
+    const dv = new DataView(buf);
+    for (let i = 0; i < 20000; i++) {
+      const v = Math.round(
+        Math.sin(i * 0.02) * 100000 +
+          Math.cos(i * 0.007) * 40000 +
+          (i % 13) * 2,
+      );
+      dv.setInt32(i * 4, v, true);
+    }
+    return [new Uint8Array(buf), "signal_i32.bin"];
+  }
+  const noise = new Uint8Array(32768);
+  crypto.getRandomValues(noise);
+  return [noise, "random_entropy.bin"];
+}
+
+document.querySelectorAll(".chip[data-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const [data, name] = makePreset(btn.dataset.preset);
+    setPayload(data, name);
+  });
+});
+
+loadPasteBtn.addEventListener("click", () => {
+  const txt = pasteInput.value;
+  if (!txt) return;
+  setPayload(new TextEncoder().encode(txt), "pasted.txt");
+});
+
+fileInput.addEventListener("change", async () => {
+  const f = fileInput.files?.[0];
+  if (!f) return;
+  const buf = await f.arrayBuffer();
+  setPayload(new Uint8Array(buf), f.name);
+});
+
+dropzone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  dropzone.classList.add("dragover");
+});
+dropzone.addEventListener("dragleave", () =>
+  dropzone.classList.remove("dragover"),
+);
+dropzone.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  dropzone.classList.remove("dragover");
+  const f = e.dataTransfer.files?.[0];
+  if (!f) return;
+  setPayload(new Uint8Array(await f.arrayBuffer()), f.name);
+});
+
+document.querySelectorAll(".mode-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document
+      .querySelectorAll(".mode-btn")
+      .forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentMode = btn.dataset.mode;
+  });
+});
+
+function drawSpectrum(rawBytes, ratio) {
+  const canvas = document.getElementById("spectrumCanvas");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth || 320;
+  const h = 110;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const hist = new Uint32Array(64);
+  const step = Math.max(1, Math.floor(rawBytes.length / 65536));
+  let maxC = 1;
+  for (let i = 0; i < rawBytes.length; i += step) {
+    const bin = rawBytes[i] >>> 2;
+    hist[bin]++;
+    if (hist[bin] > maxC) maxC = hist[bin];
+  }
+
+  const barW = w / 64;
+  for (let i = 0; i < 64; i++) {
+    const norm = hist[i] / maxC;
+    const bh = Math.max(2, norm * (h - 22));
+    const grad = ctx.createLinearGradient(0, h - bh, 0, h);
+    grad.addColorStop(0, "#22d3ee");
+    grad.addColorStop(1, "#7c3aed");
+    ctx.fillStyle = grad;
+    ctx.fillRect(i * barW + 1, h - bh - 4, Math.max(1.5, barW - 2), bh);
+  }
+  ctx.fillStyle = "#8b95b0";
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.fillText(
+    `0x00..0xFF byte density | Achieved ${ratio.toFixed(2)}x`,
+    6,
+    13,
+  );
+}
+
+function renderResults(stats, archiveBytes, verifiedLabel) {
+  lastArchive = archiveBytes;
+  resultCard.hidden = false;
+  document.getElementById("kpiRatio").textContent =
+    `${stats.ratio.toFixed(2)}x`;
+  document.getElementById("kpiSaved").textContent =
+    `${stats.savedPct.toFixed(1)}%`;
+  document.getElementById("kpiOut").textContent = fmtBytes(
+    stats.compressedBytes,
+  );
+  document.getElementById("kpiEntropy").textContent =
+    `${stats.entropy.toFixed(2)} b/B`;
+  document.getElementById("kpiDedup").textContent = fmtBytes(
+    stats.dedupSavedBytes,
+  );
+  document.getElementById("kpiSpeed").textContent =
+    `${stats.throughputMBs.toFixed(2)} MB/s`;
+  document.getElementById("shaBox").textContent = `SHA-256: ${stats.sha256Hex}`;
+  document.getElementById("verifyTag").textContent = verifiedLabel;
+
+  const raceList = document.getElementById("raceList");
+  raceList.innerHTML = "";
+  const firstRace = stats.raceLogs?.[0]?.candidates || [];
+  if (firstRace.length === 0) {
+    const pipes = Object.entries(stats.pipelines || {})
+      .map(([k, v]) => `${k} (${v})`)
+      .join(", ");
+    const row = document.createElement("div");
+    row.className = "race-row winner";
+    row.innerHTML = `<span class="mono">${pipes || "STORE"}</span><span class="mono">${fmtBytes(stats.compressedBytes)}</span><span class="mono muted">${stats.elapsedMs.toFixed(0)} ms</span>`;
+    raceList.appendChild(row);
+  } else {
+    const winName = stats.raceLogs[0].winner;
+    firstRace.slice(0, 6).forEach((cand) => {
+      const row = document.createElement("div");
+      row.className = `race-row ${cand.pipeline === winName ? "winner" : ""}`;
+      row.innerHTML = `<span class="mono">${cand.pipeline}</span><span class="mono">${fmtBytes(cand.bytes)}</span><span class="mono muted">${cand.ms.toFixed(1)} ms</span>`;
+      raceList.appendChild(row);
+    });
+  }
+
+  drawSpectrum(currentBytes, stats.ratio);
+}
+
+compressBtn.addEventListener("click", async () => {
+  if (!currentBytes) return;
+  compressBtn.disabled = true;
+  progressWrap.hidden = false;
+  progressFill.style.width = "10%";
+  progressText.textContent = "Chunking & running strategy race...";
+
+  try {
+    if (serverOnline && useServerBoost.checked) {
+      const t0 = performance.now();
+      const resp = await fetch(
+        `./api/compress?mode=${encodeURIComponent(currentMode)}&name=${encodeURIComponent(currentFilename)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: currentBytes,
+        },
+      );
+      if (!resp.ok) throw new Error(await resp.text());
+      const archiveBuf = new Uint8Array(await resp.arrayBuffer());
+      const dt = performance.now() - t0;
+      const meta = JSON.parse(resp.headers.get("X-BlackHole-Stats") || "{}");
+      progressFill.style.width = "100%";
+      progressText.textContent = "Server C99+LZMA2 complete";
+      renderResults(
+        {
+          ratio: meta.ratio || currentBytes.length / archiveBuf.length,
+          savedPct:
+            meta.space_saved_pct ||
+            ((currentBytes.length - archiveBuf.length) / currentBytes.length) *
+              100,
+          compressedBytes: archiveBuf.length,
+          entropy: 0,
+          dedupSavedBytes: meta.dedup_saved_bytes || 0,
+          throughputMBs: currentBytes.length / 1048576 / (dt / 1000),
+          sha256Hex: meta.sha256_hex || "server-verified",
+          pipelines: meta.pipelines || {},
+          elapsedMs: dt,
+          raceLogs: [],
+        },
+        archiveBuf,
+        "Server Boost",
+      );
+    } else {
+      const copy = currentBytes.slice();
+      const res = await callWorker(
+        "compress",
+        { data: copy.buffer, mode: currentMode, filename: currentFilename },
+        [copy.buffer],
+        (p, stage) => {
+          progressFill.style.width = `${Math.round(p * 100)}%`;
+          progressText.textContent = `Chunk ${Math.round(p * 100)}% • Winner: ${stage}`;
+        },
+      );
+      renderResults(res.stats, new Uint8Array(res.archive), "Phone Local");
+      progressText.textContent = `Done in ${res.stats.elapsedMs.toFixed(0)} ms`;
+    }
+  } catch (err) {
+    progressText.textContent = `Error: ${err.message}`;
+  } finally {
+    compressBtn.disabled = false;
+  }
+});
+
+function triggerDownload(bytes, filename) {
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+document.getElementById("downloadBtn").addEventListener("click", () => {
+  if (!lastArchive) return;
+  triggerDownload(lastArchive, `${currentFilename}.bh`);
+});
+
+document.getElementById("verifyBtn").addEventListener("click", async () => {
+  if (!lastArchive || !currentBytes) return;
+  const tag = document.getElementById("verifyTag");
+  tag.textContent = "Verifying...";
+  try {
+    let restored;
+    if (serverOnline && useServerBoost.checked) {
+      const resp = await fetch("./api/decompress", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: lastArchive,
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      restored = new Uint8Array(await resp.arrayBuffer());
+    } else {
+      const copy = lastArchive.slice();
+      const res = await callWorker("decompress", { archive: copy.buffer }, [
+        copy.buffer,
+      ]);
+      restored = new Uint8Array(res.data);
+    }
+    let exact = restored.length === currentBytes.length;
+    if (exact) {
+      for (let i = 0; i < restored.length; i++) {
+        if (restored[i] !== currentBytes[i]) {
+          exact = false;
+          break;
+        }
+      }
+    }
+    tag.textContent = exact ? "BIT-EXACT OK" : "MISMATCH";
+  } catch (err) {
+    tag.textContent = `ERR: ${err.message}`;
+  }
+});
+
+// Unpack tab
+document.getElementById("unpackInput").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  unpackArchiveBytes = new Uint8Array(await f.arrayBuffer());
+  document.getElementById("unpackMeta").textContent =
+    `${f.name} • ${fmtBytes(unpackArchiveBytes.length)}`;
+  const copy = unpackArchiveBytes.slice();
+  try {
+    const info = await callWorker("inspect", { archive: copy.buffer }, [
+      copy.buffer,
+    ]);
+    document.getElementById("inspectBox").hidden = false;
+    document.getElementById("uOrig").textContent = fmtBytes(info.origLen);
+    document.getElementById("uComp").textContent = fmtBytes(
+      info.compressedBytes,
+    );
+    document.getElementById("uChunks").textContent =
+      `${info.uniqueChunks}/${info.totalChunks}`;
+    document.getElementById("uDedup").textContent = fmtBytes(
+      info.dedupSavedBytes,
+    );
+    document.getElementById("uPipes").textContent =
+      `Pipelines: ${Object.entries(info.pipelines)
+        .map(([k, v]) => `${k}(${v})`)
+        .join(", ")}`;
+    document.getElementById("uSha").textContent = `SHA-256: ${info.sha256Hex}`;
+    document.getElementById("unpackStatus").textContent = "";
+  } catch (err) {
+    document.getElementById("unpackStatus").textContent =
+      `Error: ${err.message}`;
+  }
+});
+
+document.getElementById("extractBtn").addEventListener("click", async () => {
+  if (!unpackArchiveBytes) return;
+  const st = document.getElementById("unpackStatus");
+  st.textContent = "Decompressing & verifying SHA-256...";
+  try {
+    const copy = unpackArchiveBytes.slice();
+    const res = await callWorker("decompress", { archive: copy.buffer }, [
+      copy.buffer,
+    ]);
+    const outBytes = new Uint8Array(res.data);
+    st.textContent = `Verified SHA-256 (${res.sha256Hex.slice(0, 16)}...) • ${fmtBytes(outBytes.length)}`;
+    triggerDownload(outBytes, res.filename);
+  } catch (err) {
+    st.textContent = `Error: ${err.message}`;
+  }
+});
+
+// Phone Bench tab
+document.getElementById("runBenchBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("runBenchBtn");
+  const out = document.getElementById("benchOut");
+  btn.disabled = true;
+  out.textContent = "Running on your phone CPU...\n";
+  try {
+    const cases = ["ndjson", "csv", "wave", "noise"];
+    for (const kind of cases) {
+      const [data, name] = makePreset(kind);
+      const tG0 = performance.now();
+      const gz = await zlibCompress(data);
+      const tG1 = performance.now();
+
+      const c1 = data.slice();
+      const bh = await callWorker(
+        "compress",
+        { data: c1.buffer, mode: "singularity", filename: name },
+        [c1.buffer],
+      );
+      const st = bh.stats;
+      const win = Object.keys(st.pipelines).join("+");
+      out.textContent +=
+        `\n[${name}] ${fmtBytes(data.length)}\n` +
+        `  Browser Deflate : ${fmtBytes(gz.length).padStart(9)} (${(data.length / gz.length).toFixed(2)}x) ${(tG1 - tG0).toFixed(0)} ms\n` +
+        `  BlackHole Sing. : ${fmtBytes(st.compressedBytes).padStart(9)} (${st.ratio.toFixed(2)}x) ${st.elapsedMs.toFixed(0)} ms [${win}]\n`;
+    }
+  } catch (err) {
+    out.textContent += `\nError: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Bottom nav
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document
+      .querySelectorAll(".nav-item")
+      .forEach((b) => b.classList.remove("active"));
+    document
+      .querySelectorAll(".tab-panel")
+      .forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(`tab-${tab}`).classList.add("active");
+  });
+});

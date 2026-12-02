@@ -72,6 +72,13 @@ def _cmd_bench(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .server import serve_forever
+
+    serve_forever(host=args.host, port=args.port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bh",
@@ -113,6 +120,17 @@ def build_parser() -> argparse.ArgumentParser:
         "bench", help="Run built-in benchmark suite vs gzip/bzip2/lzma/zstd."
     )
     p_bench.set_defaults(func=_cmd_bench)
+
+    p_serve = sub.add_parser(
+        "serve", help="Launch mobile PWA + C99/LZMA2 boost server."
+    )
+    p_serve.add_argument(
+        "--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)."
+    )
+    p_serve.add_argument(
+        "--port", type=int, default=8787, help="Bind port (default: 8787)."
+    )
+    p_serve.set_defaults(func=_cmd_serve)
     return parser
 
 

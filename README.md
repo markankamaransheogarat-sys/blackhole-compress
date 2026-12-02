@@ -90,3 +90,14 @@ assert decompress_bytes(packed) == data
 ```bash
 pytest -v
 ```
+
+---
+
+## Mobile App (PWA) & Server Boost (`bh serve`)
+
+BlackHole includes an offline-capable **Progressive Web App** in `docs/` that runs the bit-compatible `BH01` engine (`FastCDC`, `COLM`, `DELT`, `BWT+MTF+RLE0`, `BCJ`, `BH-CMIX`, and browser `Deflate`) inside a Web Worker directly on iOS / Android:
+
+* **GitHub Pages (Phone Browser / Add to Home Screen):**  
+  `https://markankamaransheogarat-sys.github.io/blackhole-compress/`
+* **Local Hybrid Mode (`bh serve`):**  
+  Run `bh serve --host 0.0.0.0 --port 8787` on your machine and open `http://<your-ip>:8787` on your phone — the UI auto-detects `/api/health` and unlocks **Server C99 + LZMA2-Extreme Boost**.
