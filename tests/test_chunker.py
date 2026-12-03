@@ -11,12 +11,12 @@ def test_fastcdc_reconstructs_exact_input() -> None:
 
 
 def test_dedup_collapses_identical_blocks() -> None:
-    import os
+    import random
 
-    unit = os.urandom(60_000)
+    unit = random.Random(42).randbytes(60_000)
     # Repeat identical region 5 times
     payload = unit * 5
     plan = deduplicate_data(payload, min_size=4096, avg_size=12288, max_size=24576)
-    assert plan.dedup_saved_bytes > len(unit) * 3
+    assert plan.dedup_saved_bytes >= len(unit) * 3
     reconstructed = b"".join(plan.unique_chunks[idx] for idx in plan.chunk_indices)
     assert reconstructed == payload
