@@ -28,7 +28,7 @@ classifiers = [
 bh = "blackhole.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["blackhole*"]
+include = ["blackhole*", "benchmarks*"]
 
 [tool.setuptools.package-data]
 blackhole = ["csrc/*.c"]
